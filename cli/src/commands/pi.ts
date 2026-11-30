@@ -4,29 +4,33 @@ import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { parseRemoteAgentCommandOptions } from './agentCommandOptions'
+import type { PiBackend } from '@/agent/agentLaunchCommand'
 
-export const piCommand: CommandDefinition = {
-    name: 'pi',
-    requiresRuntimeAssets: false,
-    run: async ({ commandArgs }) => {
-        try {
-            // Pi RPC mode has no runtime permission switching; pass an empty
-            // allow-list so --permission-mode is rejected and no permissionMode
-            // leaks into the session state.
-            const options = parseRemoteAgentCommandOptions(commandArgs, [])
+function rpcCommand(backend: PiBackend): CommandDefinition {
+    return {
+        name: backend,
+        requiresRuntimeAssets: false,
+        run: async ({ commandArgs }) => {
+            try {
+                // Neither RPC wrapper exposes a HAPI permission mode.
+                const options = parseRemoteAgentCommandOptions(commandArgs, [], backend === 'omp' ? ['remote'] : ['local', 'remote'], backend === 'omp')
 
-            await initializeToken()
-            await maybeAutoStartServer()
-            await authAndSetupMachineIfNeeded()
+                await initializeToken()
+                await maybeAutoStartServer()
+                await authAndSetupMachineIfNeeded()
 
-            const { runPi } = await import('@/pi/runPi')
-            await runPi(options)
-        } catch (error) {
-            console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
-            if (process.env.DEBUG) {
-                console.error(error)
+                const { runPi } = await import('@/pi/runPi')
+                await runPi({ ...options, backend })
+            } catch (error) {
+                console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
+                if (process.env.DEBUG) {
+                    console.error(error)
+                }
+                process.exit(1)
             }
-            process.exit(1)
         }
     }
 }
+
+export const piCommand = rpcCommand('pi')
+export const ompCommand = rpcCommand('omp')

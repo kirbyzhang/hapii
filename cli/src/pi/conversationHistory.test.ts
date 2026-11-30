@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { PI_HISTORY_OPERATION_TIMEOUT_MS, PiConversationHistory, PiHistoryRestoreError } from './conversationHistory'
 import { PiSession } from './session'
 
-function createSession(options?: { nativeReady?: boolean }) {
+function createSession(options?: { nativeReady?: boolean; backend?: 'pi' | 'omp' }) {
     const metadata: Record<string, unknown> = {}
     const client = {
         keepAlive: vi.fn(),
@@ -16,6 +16,7 @@ function createSession(options?: { nativeReady?: boolean }) {
         emitSessionReady: vi.fn(),
     }
     const session = new PiSession({
+        backend: options?.backend,
         api: {} as never,
         client: client as never,
         path: '/tmp/project',
@@ -35,6 +36,21 @@ const source = { sessionId: 'source-id', sessionFile: '/tmp/source.jsonl' }
 const clone = { sessionId: 'clone-id', sessionFile: '/tmp/clone.jsonl' }
 
 describe('PiConversationHistory entry mapping', () => {
+    it('uses the Oh My Pi active leaf for imports and the physical tail for subsequent RPC reads', async () => {
+        const { session, metadata } = createSession({ backend: 'omp' })
+        const rpc = vi.fn()
+            .mockResolvedValueOnce({ entries: [{ id: 'off-branch', type: 'message' }], leafId: 'active-leaf' })
+            .mockResolvedValueOnce({ entries: [], leafId: 'active-leaf' })
+        const history = new PiConversationHistory(session, rpc, false)
+
+        await history.initializeBaseline()
+        await history.syncEntries()
+
+        expect(metadata.ompHistoryLeafEntryId).toBe('active-leaf')
+        expect(rpc.mock.calls[1]?.[0]).toEqual({ type: 'get_entries', since: 'off-branch' })
+        expect(metadata.piHistoryLeafEntryId).toBeUndefined()
+    })
+
     it('persists the append cursor for assistant entries without waiting for another user message', () => {
         const { session, metadata, client } = createSession()
         const history = new PiConversationHistory(session, vi.fn())

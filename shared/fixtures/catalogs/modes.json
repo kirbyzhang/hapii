@@ -202,6 +202,7 @@
                 "tone": "danger"
             }
         ],
+        "omp": [],
         "opencode": [
             {
                 "label": "Default",

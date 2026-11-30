@@ -232,6 +232,7 @@ const pi = defineFlavor({
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
     agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    omp: { ...pi, label: 'Oh My Pi' },
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors

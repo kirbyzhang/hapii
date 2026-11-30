@@ -267,10 +267,9 @@ export function createMachinesRoutes(
         const effectiveAgent = parsed.data.agent
             ?? hubDefaults?.agent
             ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-        // Validate startingMode against the resolved agent (hub default may be
-        // AGY/DSH even when the request omitted agent).
+        // Validate startingMode after resolving hub defaults.
         if (
-            (effectiveAgent === 'agy' || effectiveAgent === 'dsh')
+            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'omp')
             && startingMode
             && startingMode !== 'remote'
         ) {
@@ -296,7 +295,7 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Flavors with an empty launch catalog (pi/dsh) must omit permissionMode.
+        // Flavors with an empty launch catalog must omit permissionMode.
         const permissionModeForSpawn =
             parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                 ? undefined
@@ -506,35 +505,37 @@ export function createMachinesRoutes(
         }
     })
 
-    app.get('/machines/:id/pi-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
+    for (const flavor of ['pi', 'omp'] as const) {
+        app.get(`/machines/:id/${flavor}-models`, async (c) => {
+            const engine = getSyncEngine()
+            if (!engine) {
+                return c.json({ success: false, error: 'Not connected' }, 503)
+            }
 
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
+            const machineId = c.req.param('id')
+            const machine = requireMachine(c, engine, machineId)
+            if (machine instanceof Response) {
+                return machine
+            }
 
-        try {
-            const result = await engine.listPiModelsForMachine(machineId)
-            return c.json(result)
-        } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
+            try {
+                return c.json(await engine.listPiModelsForMachine(machineId, flavor))
+            } catch (error) {
+                if (error instanceof RpcTargetMissingError) {
+                    return c.json({
+                        success: false,
+                        error: error.message,
+                        code: RPC_TARGET_MISSING_ERROR_CODE
+                    }, 503)
+                }
+                const label = flavor === 'omp' ? 'Oh My Pi' : 'Pi'
                 return c.json({
                     success: false,
-                    error: error.message,
-                    code: RPC_TARGET_MISSING_ERROR_CODE
-                }, 503)
+                    error: error instanceof Error ? error.message : `Failed to list ${label} models`
+                }, 500)
             }
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Pi models'
-            }, 500)
-        }
-    })
+        })
+    }
 
     app.get('/machines/:id/claude-models', async (c) => {
         const engine = getSyncEngine()

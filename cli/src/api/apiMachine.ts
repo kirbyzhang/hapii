@@ -76,7 +76,7 @@ import { listLocalOpencodeSessionSummaries, listLocalOpencodeSessionsWithMessage
 import { registerLocalSessionHandlers } from '../modules/common/localSessions/rpcHandlers'
 import { registerLocalSessionSource } from '../modules/common/localSessions/registry'
 import { codexLocalSessionSource } from '../modules/common/localSessions/sources/codex'
-import { piLocalSessionSource } from '../modules/common/localSessions/sources/pi'
+import { ompLocalSessionSource, piLocalSessionSource } from '../modules/common/localSessions/sources/pi'
 import { opencodeLocalSessionSource } from '../modules/common/localSessions/sources/opencode'
 import { claudeLocalSessionSource } from '../modules/common/localSessions/sources/claude'
 import { buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
@@ -551,7 +551,7 @@ export class ApiMachineClient {
             }
         )
 
-        for (const source of [codexLocalSessionSource, piLocalSessionSource, opencodeLocalSessionSource, claudeLocalSessionSource]) {
+        for (const source of [codexLocalSessionSource, piLocalSessionSource, opencodeLocalSessionSource, claudeLocalSessionSource, ompLocalSessionSource]) {
             registerLocalSessionSource(source)
         }
         registerLocalSessionHandlers({

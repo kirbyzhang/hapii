@@ -16,7 +16,8 @@ export function useSessionActions(
     api: ApiClient | null,
     sessionId: string | null,
     agentFlavor?: string | null,
-    codexCollaborationModeSupported?: boolean
+    codexCollaborationModeSupported?: boolean,
+    ompFastModeSupported?: boolean
 ): {
     abortSession: () => Promise<void>
     isAborting: boolean
@@ -233,11 +234,14 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            if (agentFlavor !== 'codex') {
-                throw new Error('Fast mode is only supported for Codex sessions')
+            if (agentFlavor !== 'codex' && agentFlavor !== 'omp') {
+                throw new Error('Fast mode is unavailable for this agent')
             }
-            if (!codexCollaborationModeSupported) {
+            if (agentFlavor === 'codex' && !codexCollaborationModeSupported) {
                 throw new Error('Fast mode is only supported for remote sessions')
+            }
+            if (agentFlavor === 'omp' && !ompFastModeSupported) {
+                throw new Error('Fast mode is unavailable for the current session')
             }
             await api.setServiceTier(sessionId, serviceTier)
         },

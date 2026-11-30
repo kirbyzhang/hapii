@@ -56,6 +56,16 @@ function fields(...fields: AgentConfigFieldDescriptor[]): AgentConfigFieldDescri
     return fields
 }
 
+const PI_RPC_FIELDS = fields(
+    { id: 'model', section: 'model', kind: 'grouped-select', optionSource: 'machine', availability: 'both' },
+    { id: 'effort', section: 'effort', kind: 'select', optionSource: 'static', availability: 'both' },
+    MANAGED_PERMISSION
+)
+
+const SERVICE_TIER: AgentConfigFieldDescriptor = {
+    id: 'serviceTier', section: 'settings', kind: 'select', optionSource: 'model', availability: 'both'
+}
+
 const BUILTIN_DESCRIPTORS: Record<AgentFlavor, AgentConfigFieldDescriptor[]> = {
     agy: fields(
         { ...MODEL, optionSource: 'machine' },
@@ -67,7 +77,7 @@ const BUILTIN_DESCRIPTORS: Record<AgentFlavor, AgentConfigFieldDescriptor[]> = {
         { ...MODEL, optionSource: 'machine' },
         { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
         PERMISSION,
-        { id: 'serviceTier', section: 'settings', kind: 'select', optionSource: 'model', availability: 'both' },
+        SERVICE_TIER,
         { id: 'collaborationMode', section: 'settings', kind: 'select', optionSource: 'static', availability: 'both' }
     ),
     dsh: fields(MANAGED_PERMISSION),
@@ -85,11 +95,8 @@ const BUILTIN_DESCRIPTORS: Record<AgentFlavor, AgentConfigFieldDescriptor[]> = {
         { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
         PERMISSION
     ),
-    pi: fields(
-        { id: 'model', section: 'model', kind: 'grouped-select', optionSource: 'machine', availability: 'both' },
-        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'static', availability: 'both' },
-        MANAGED_PERMISSION
-    )
+    pi: PI_RPC_FIELDS,
+    omp: [...PI_RPC_FIELDS, SERVICE_TIER]
 }
 
 export function getAgentConfigDescriptor(flavor: AgentFlavor): AgentConfigDescriptor {

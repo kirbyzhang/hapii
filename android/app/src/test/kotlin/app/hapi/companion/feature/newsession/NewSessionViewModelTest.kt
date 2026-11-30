@@ -706,6 +706,32 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `omp has its own picker option and spawn identity`() = runTest {
+        val gateway = FakeGateway().apply {
+            availabilityResult = AgentAvailabilityResponse(
+                listOf(
+                    AgentAvailabilityEntry(agent = "pi", available = false, reason = "not_found"),
+                    AgentAvailabilityEntry(agent = "omp", available = true),
+                ),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+
+        assertEquals(listOf(OptionItem("omp", "Oh My Pi")), vm.uiState.value.agents)
+        assertEquals("omp", vm.uiState.value.form.agent)
+        assertTrue(vm.uiState.value.permission is PermissionUi.Managed)
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+        vm.create()
+        advanceUntilIdle()
+        val request = gateway.spawnCalls.single().second
+        assertEquals("omp", request.agent)
+        assertNull(request.permissionMode)
+        assertNull(request.yolo)
+    }
+
+    @Test
     fun `old runner availability failure blocks create and asks for upgrade`() = runTest {
         val gateway = FakeGateway().apply {
             availabilityThrows = ApiError(status = 409, code = "runner_upgrade_required", body = null)

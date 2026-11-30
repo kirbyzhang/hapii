@@ -12,6 +12,7 @@ import KimiMono from '@lobehub/icons/es/Kimi/components/Mono'
 import OpenCodeMono from '@lobehub/icons/es/OpenCode/components/Mono'
 import type { IconType } from '@lobehub/icons/es/types'
 import { CopilotIcon } from '@/components/icons/CopilotIcon'
+import ohMyPiLogo from '@/components/icons/OhMyPi.svg'
 
 // Brand logos per agent flavor. Color variant where it stays visible on both
 // light and dark surfaces (claude/codex/gemini); Mono (currentColor) where the
@@ -70,24 +71,23 @@ export function AgentFlavorIcon({ flavor, className }: { flavor?: string | null;
         )
     }
 
-    if (normalized === 'pi') {
+    if (normalized === 'pi' || normalized === 'omp') {
         return (
             <span
                 aria-hidden="true"
                 className={`inline-flex items-center justify-center leading-none text-[var(--app-fg)] ${sizeClass}`}
             >
-                <PiLogo />
+                {normalized === 'omp' ? <img src={ohMyPiLogo} alt="" className="size-full" /> : <PiLogo />}
             </span>
         )
     }
 
-    const badge = UNKNOWN_FLAVOR_BADGE
     return (
         <span
             aria-hidden="true"
-            className={`inline-flex items-center justify-center rounded-sm text-[8px] font-semibold leading-none ${badge.colors} ${sizeClass}`}
+            className={`inline-flex items-center justify-center rounded-sm text-[8px] font-semibold leading-none ${UNKNOWN_FLAVOR_BADGE.colors} ${sizeClass}`}
         >
-            {badge.label}
+            {UNKNOWN_FLAVOR_BADGE.label}
         </span>
     )
 }

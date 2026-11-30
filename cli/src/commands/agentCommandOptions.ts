@@ -11,6 +11,7 @@ export type RemoteAgentCommandOptions<
     model?: string
     effort?: string
     modelReasoningEffort?: string
+    serviceTier?: 'fast' | 'standard'
     resumeSessionId?: string
     /** Intentional reopen/resume of an existing hub row (`--existing-session-id`). */
     existingSessionId?: string
@@ -29,6 +30,7 @@ export function parseRemoteAgentCommandOptions<
     args: string[],
     allowedPermissionModes: readonly TPermissionMode[],
     allowedStartingModes?: readonly TStartingMode[],
+    allowServiceTier = false,
 ): RemoteAgentCommandOptions<TPermissionMode, TStartingMode> {
     const options: RemoteAgentCommandOptions<TPermissionMode, TStartingMode> = {}
     const startingModes: readonly string[] = allowedStartingModes ?? ['local', 'remote']
@@ -115,6 +117,12 @@ export function parseRemoteAgentCommandOptions<
                 throw new Error('Missing --model-reasoning-effort value')
             }
             options.modelReasoningEffort = modelReasoningEffort
+        } else if (arg === '--service-tier' && allowServiceTier) {
+            const tier = args[++i]
+            if (tier !== 'fast' && tier !== 'standard') {
+                throw new Error('Invalid --service-tier (expected fast or standard)')
+            }
+            options.serviceTier = tier
         }
     }
 

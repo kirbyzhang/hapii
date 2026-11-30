@@ -1498,6 +1498,29 @@ struct ChatInteractorTests {
         #expect(pi.store.detail(for: chatSessionID)?.metadata?.piSelectedModel == PiModelReference(provider: "b", modelId: "n"))
     }
 
+    @Test func ompUsesItsOwnCatalogAndProviderReference() async throws {
+        var detail = chatDetail(flavor: "omp", model: "m")
+        detail.metadata?.piSelectedModel = PiModelReference(provider: "pi", modelId: "old")
+        detail.metadata?.ompSelectedModel = PiModelReference(provider: "b", modelId: "m")
+        let omp = try await ChatInteractionHarness(detail: detail)
+        await omp.performer.serve(
+            "GET", "/api/sessions/sess-1/omp-models",
+            json: #"{"success":true,"availableModels":[{"modelId":"m","provider":"a"},{"modelId":"m","provider":"b"}]}"#
+        )
+        omp.interactor.loadModelOptions()
+        #expect(await eventually {
+            omp.interactor.config.model == "b/m" && omp.interactor.config.modelOptions?.map(\.value) == ["a/m", "b/m"]
+        })
+        omp.interactor.setModel("a/m")
+        #expect(await eventually {
+            await omp.performer.bodies("POST", pathSuffix: "/api/sessions/sess-1/model")
+                == [#"{"model":{"modelId":"m","provider":"a"}}"#]
+        })
+        let metadata = omp.store.detail(for: chatSessionID)?.metadata
+        #expect(metadata?.ompSelectedModel == PiModelReference(provider: "a", modelId: "m"))
+        #expect(metadata?.piSelectedModel == PiModelReference(provider: "pi", modelId: "old"))
+    }
+
     // MARK: Session lifecycle
 
     @Test func renameTrimsAndPatchesTheNameAndAFailureEmitsANotice() async throws {

@@ -52,7 +52,7 @@ export function getContextBudgetTokens(model: string | null | undefined, flavor?
         return Math.max(1, DEFAULT_CODEX_CONTEXT_WINDOW_TOKENS - CONTEXT_HEADROOM_TOKENS)
     }
 
-    if (flavor === 'pi') {
+    if (flavor === 'pi' || flavor === 'omp') {
         return Math.max(1, DEFAULT_PI_CONTEXT_WINDOW_TOKENS - CONTEXT_HEADROOM_TOKENS)
     }
 

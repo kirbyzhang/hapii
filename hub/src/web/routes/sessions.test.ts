@@ -651,14 +651,14 @@ describe('sessions routes', () => {
         })
     })
 
-    it('serves Pi session model lists through the engine cache wrapper', async () => {
+    it.each(['pi', 'omp'] as const)('serves %s session models only through the matching flavor endpoint', async (flavor) => {
         const session = createSession({
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'pi' }
+            metadata: { path: '/tmp/project', host: 'localhost', flavor }
         })
         const captured: string[] = []
         const { app } = createApp(session, {
-            listPiModelsForSession: async (sessionId) => {
-                captured.push(sessionId)
+            listPiModelsForSession: async (sessionId, requestedFlavor) => {
+                captured.push(`${sessionId}:${requestedFlavor}`)
                 return {
                     success: true,
                     availableModels: [{ provider: 'openai-codex', modelId: 'gpt-5.6-sol' }],
@@ -667,10 +667,13 @@ describe('sessions routes', () => {
             }
         })
 
-        const response = await app.request('/api/sessions/session-1/pi-models')
+        const other = flavor === 'pi' ? 'omp' : 'pi'
+        const rejected = await app.request(`/api/sessions/session-1/${other}-models`)
+        expect(rejected.status).toBe(400)
+        const response = await app.request(`/api/sessions/session-1/${flavor}-models`)
 
         expect(response.status).toBe(200)
-        expect(captured).toEqual(['session-1'])
+        expect(captured).toEqual([`session-1:${flavor}`])
         expect(await response.json()).toEqual({
             success: true,
             availableModels: [{ provider: 'openai-codex', modelId: 'gpt-5.6-sol' }],
@@ -1026,6 +1029,29 @@ describe('sessions routes', () => {
         expect(applySessionConfigCalls).toEqual([
             ['session-1', { serviceTier: 'standard' }]
         ])
+    })
+
+    it.each([
+        { tier: 'fast', supported: true, status: 200 },
+        { tier: 'fast', supported: false, status: 409 },
+        { tier: 'standard', supported: false, status: 200 },
+        { tier: 'fast', supported: undefined, status: 409 },
+    ])('applies Oh My Pi tier $tier with native support $supported', async ({ tier, supported, status }) => {
+        const { app, applySessionConfigCalls } = createApp(createSession({
+            metadata: {
+                path: '/tmp/project', host: 'localhost', flavor: 'omp',
+                ...(supported !== undefined ? { ompFastMode: { enabled: false, active: false, supported } } : {}),
+            },
+        }))
+
+        const response = await app.request('/api/sessions/session-1/service-tier', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ serviceTier: tier }),
+        })
+
+        expect(response.status).toBe(status)
+        expect(applySessionConfigCalls).toEqual(status === 200 ? [['session-1', { serviceTier: tier }]] : [])
     })
 
     it('rejects unsupported service tier values', async () => {

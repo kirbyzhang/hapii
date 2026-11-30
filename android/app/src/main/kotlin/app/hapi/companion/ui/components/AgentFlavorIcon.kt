@@ -31,7 +31,7 @@ import app.hapi.companion.ui.theme.hapi
  * Brand logo per agent flavor — port of `web/src/components/AgentFlavorIcon.tsx`
  * (brand SVGs via @lobehub/icons, the same source the web ships).
  *
- * Color variants (agy/claude/codex/gemini) keep their literal brand fills and
+ * Color variants (agy/claude/codex/gemini/omp) keep their literal brand fills and
  * render untinted so they stay visible on both light and dark surfaces — the
  * reason the web picked Color for them. Mono variants (cursor/grok/kimi/
  * opencode/pi) are currentColor upstream and tint with [LocalContentColor];
@@ -86,6 +86,7 @@ private val COLOR_FLAVOR_ICONS: Map<String, Int> = mapOf(
     "claude" to R.drawable.ic_agent_claude,
     "codex" to R.drawable.ic_agent_codex,
     "gemini" to R.drawable.ic_agent_gemini,
+    "omp" to R.drawable.ic_agent_omp,
 )
 
 private val MONO_FLAVOR_ICONS: Map<String, Int> = mapOf(
@@ -106,7 +107,7 @@ private fun AgentFlavorIconStrip() {
     ) {
         val flavors = listOf(
             "agy", "claude", "codex", "copilot", "cursor",
-            "gemini", "grok", "kimi", "opencode", "pi", "mystery",
+            "gemini", "grok", "kimi", "opencode", "pi", "omp", "mystery",
         )
         flavors.chunked(6).forEach { chunk ->
             Row(

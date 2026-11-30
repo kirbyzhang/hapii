@@ -1448,6 +1448,8 @@ export type PiModelSummary = {
     reasoning?: boolean
     /** Maps Pi thinking levels to provider values; null = unsupported level */
     thinkingLevelMap?: PiThinkingLevelMap
+    /** Whether Oh My Pi accepts the priority tier for this model. */
+    fastModeSupported?: boolean
 }
 
 export type PiModelsResponse = {

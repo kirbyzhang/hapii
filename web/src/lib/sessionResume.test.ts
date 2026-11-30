@@ -256,6 +256,13 @@ describe('sessionResume', () => {
 })
 
 describe('sessionResume — pi flavor', () => {
+    it('uses the native id matching the Pi or Oh My Pi flavor', () => {
+        const metadata = { path: '/p', host: 'h', piSessionId: 'pi-native', ompSessionId: 'omp-native' }
+        expect(resolveAgentSessionIdFromMetadata({ ...metadata, flavor: 'omp' })).toBe('omp-native')
+        expect(resolveAgentSessionIdFromMetadata({ ...metadata, flavor: 'pi' })).toBe('pi-native')
+        expect(resolveAgentSessionIdFromMetadata({ ...metadata, flavor: 'omp', ompSessionId: undefined })).toBeUndefined()
+    })
+
     it('resolveAgentSessionIdFromMetadata returns piSessionId when flavor is pi', () => {
         expect(resolveAgentSessionIdFromMetadata({
             path: '/p',

@@ -55,7 +55,7 @@ export function EffortField(props: EffortFieldProps) {
         options = [{ value: 'auto', label: t('newSession.model.default') }, ...props.agyOptions]
     } else if (props.agent === 'grok') {
         options = props.grokOptions ?? GROK_EFFORT_OPTIONS
-    } else if (props.agent === 'pi') {
+    } else if (props.agent === 'pi' || props.agent === 'omp') {
         if (props.piSelectedModel?.reasoning === false) {
             return null
         }

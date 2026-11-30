@@ -155,6 +155,7 @@ function parseUsageEvent(session: StoredSession, message: StoredMessage): UsageE
         const legacyInputSemantics = agent === 'codex'
             || agent === 'kimi'
             || (agent === 'pi' && message.localId?.startsWith('pi:'))
+            || (agent === 'omp' && message.localId?.startsWith('omp:'))
             || Object.prototype.hasOwnProperty.call(data, 'model')
             ? 'includes-cache'
             : 'excludes-cache'

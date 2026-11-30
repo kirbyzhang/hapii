@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { getAgentLaunchCommand, type PiBackend } from '@/agent/agentLaunchCommand'
 import { homedir } from 'node:os'
 import { parse } from 'node:path'
 import type { PiModelSummary, PiModelsResponse } from '@hapi/protocol/apiTypes'
@@ -7,7 +7,7 @@ import { parsePiModels } from '../../pi/schemas'
 import { killProcessByChildProcess } from '../../utils/process'
 import { getErrorMessage } from './rpcResponses'
 
-export type ListPiModelsForMachineRequest = Record<string, never>
+export type ListPiModelsForMachineRequest = { flavor?: PiBackend }
 
 export type ListPiModelsForMachineResponse = PiModelsResponse
 
@@ -68,7 +68,7 @@ export type PiModelsProbeLineResult =
     | { kind: 'models'; models: PiModelSummary[] }
     | { kind: 'error'; error: string }
 
-export function parsePiModelsProbeLine(line: string): PiModelsProbeLineResult | null {
+export function parsePiModelsProbeLine(line: string, backend: PiBackend = 'pi'): PiModelsProbeLineResult | null {
     const trimmed = line.trim()
     if (!trimmed.startsWith('{')) return null
     let parsed: unknown
@@ -89,7 +89,7 @@ export function parsePiModelsProbeLine(line: string): PiModelsProbeLineResult | 
             : 'Pi rejected the model probe request'
         return { kind: 'error', error }
     }
-    return { kind: 'models', models: parsePiModels(record.data) }
+    return { kind: 'models', models: parsePiModels(record.data, backend) }
 }
 
 /**
@@ -119,9 +119,12 @@ export function resolveProbeCwd(): string {
     return cwd === parse(cwd).root ? homedir() : cwd
 }
 
-function runPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
+function runPiModelsProbe(backend: PiBackend): Promise<ListPiModelsForMachineResponse> {
     return new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('pi'), [...PI_PROBE_ARGS], {
+        const command = getAgentLaunchCommand(backend)
+        // OMP's --no-tools also disables extensions which supply model providers.
+        const args = command === 'omp' ? ['--mode', 'rpc', '--no-session', '--no-skills', '--allow-home'] : [...PI_PROBE_ARGS]
+        const child = spawn(command, args, {
             env: process.env,
             // Probe from the runner's cwd, falling back to home at a
             // filesystem root (see resolveProbeCwd).
@@ -193,7 +196,7 @@ function runPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
                 const line = stdoutBuffer.slice(0, newlineIndex)
                 stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1)
                 newlineIndex = stdoutBuffer.indexOf('\n')
-                const probeResult = parsePiModelsProbeLine(line)
+                const probeResult = parsePiModelsProbeLine(line, backend)
                 if (probeResult === null) continue
                 if (probeResult.kind === 'error') {
                     // Explicit RPC failure: surface Pi's own error right away
@@ -217,7 +220,7 @@ function runPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
         })
         child.on('close', (code) => {
             finish(() => reject(new Error(
-                stderr.trim() || `pi exited with code ${code ?? 'unknown'} before answering the model probe`
+                stderr.trim() || `${command} exited with code ${code ?? 'unknown'} before answering the model probe`
             )))
         })
         // pi exiting before the request lands must surface as the close-path
@@ -233,28 +236,28 @@ export function _resetPiModelsCacheForTests(): void {
     inflight.clear()
 }
 
-export async function listPiModelsForMachine(): Promise<ListPiModelsForMachineResponse> {
+export async function listPiModelsForMachine(backend: PiBackend = 'pi'): Promise<ListPiModelsForMachineResponse> {
     const now = Date.now()
-    const cached = cache.get('default')
+    const cached = cache.get(backend)
     if (cached && cached.expiresAt > now) {
         return cached.response
     }
 
-    const existing = inflight.get('default')
+    const existing = inflight.get(backend)
     if (existing) {
         return existing
     }
 
-    const pending = runPiModelsProbe()
+    const pending = runPiModelsProbe(backend)
         .then((response) => {
-            cache.set('default', { expiresAt: now + CACHE_TTL_MS, response })
-            inflight.delete('default')
+            cache.set(backend, { expiresAt: now + CACHE_TTL_MS, response })
+            inflight.delete(backend)
             return response
         })
         .catch((error) => {
-            inflight.delete('default')
+            inflight.delete(backend)
             throw new Error(getErrorMessage(error, 'Failed to list Pi models'))
         })
-    inflight.set('default', pending)
+    inflight.set(backend, pending)
     return pending
 }

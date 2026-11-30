@@ -594,18 +594,22 @@ describe('machines routes', () => {
         })
     })
 
-    it('returns Pi models for an online machine', async () => {
+    it.each(['pi', 'omp'] as const)('returns %s models for an online machine', async (flavor) => {
         const machine = createMachine()
         const engine = {
             getMachine: () => machine,
             getMachineByNamespace: () => machine,
-            listPiModelsForMachine: async () => ({
-                success: true,
-                availableModels: [
-                    { provider: 'openai-codex', modelId: 'gpt-5.6-sol', reasoning: true }
-                ],
-                currentModelId: null
-            })
+            listPiModelsForMachine: async (machineId, requestedFlavor) => {
+                expect(machineId).toBe(machine.id)
+                expect(requestedFlavor).toBe(flavor)
+                return {
+                    success: true,
+                    availableModels: [
+                        { provider: 'openai-codex', modelId: 'gpt-5.6-sol', reasoning: true }
+                    ],
+                    currentModelId: null
+                }
+            }
         } as Partial<SyncEngine>
 
         const app = new Hono<WebAppEnv>()
@@ -615,7 +619,7 @@ describe('machines routes', () => {
         })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
 
-        const response = await app.request('/api/machines/machine-1/pi-models')
+        const response = await app.request(`/api/machines/machine-1/${flavor}-models`)
 
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({
@@ -918,7 +922,7 @@ describe('machines routes', () => {
         app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
 
-        for (const agent of ['agy', 'dsh']) {
+        for (const agent of ['agy', 'dsh', 'omp']) {
             for (const startingMode of ['local', 'pty']) {
                 const response = await app.request('/api/machines/machine-1/spawn', {
                     method: 'POST',

@@ -19,11 +19,12 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
     case kimi
     case opencode
     case pi
+    case omp
     case other(String)
 
     /// Order matches `AGENT_FLAVORS`.
     public static let knownFlavors: [AgentFlavor] = [
-        .agy, .claude, .codex, .dsh, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi,
+        .agy, .claude, .codex, .dsh, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi, .omp,
     ]
 
     /// Flavors offered when creating a new session (`CREATABLE_AGENT_FLAVORS`).
@@ -51,6 +52,7 @@ extension AgentFlavor: RawRepresentable {
         case "kimi": self = .kimi
         case "opencode": self = .opencode
         case "pi": self = .pi
+        case "omp": self = .omp
         default: self = .other(rawValue)
         }
     }
@@ -68,6 +70,7 @@ extension AgentFlavor: RawRepresentable {
         case .kimi: return "kimi"
         case .opencode: return "opencode"
         case .pi: return "pi"
+        case .omp: return "omp"
         case .other(let raw): return raw
         }
     }
@@ -102,6 +105,7 @@ extension AgentFlavor {
         case .kimi: return "Kimi"
         case .opencode: return "OpenCode"
         case .pi: return "Pi"
+        case .omp: return "Oh My Pi"
         case .other: return "Unknown"
         }
     }
@@ -115,12 +119,17 @@ extension AgentFlavor {
         }
     }
 
-    /// `hasCapability(flavor, 'effort')` — claude, grok, and pi only.
+    /// `hasCapability(flavor, 'effort')`.
     public var supportsEffort: Bool {
         switch self {
-        case .claude, .grok, .pi: return true
+        case .claude, .grok, .pi, .omp: return true
         default: return false
         }
+    }
+
+    /// Model selection uses the provider as well as the model ID.
+    public var usesProviderQualifiedModels: Bool {
+        self == .pi || self == .omp
     }
 
     /// `isCodexFamilyFlavor` — flavors speaking the generic codex envelope

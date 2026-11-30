@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
+import { getFlavorLabel } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { PiModelSummary, PiModelsResponse } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 export function usePiModelsForMachine(args: {
     api: ApiClient | null
     machineId?: string | null
+    flavor?: 'pi' | 'omp'
     enabled?: boolean
 }): {
     availableModels: PiModelSummary[]
@@ -12,18 +14,18 @@ export function usePiModelsForMachine(args: {
     isLoading: boolean
     error: string | null
 } {
-    const { api, machineId } = args
+    const { api, machineId, flavor = 'pi' } = args
     const enabled = Boolean(args.enabled && api && machineId)
+    const label = getFlavorLabel(flavor)
+    const key = flavor === 'omp' ? queryKeys.machineOmpModels : queryKeys.machinePiModels
 
     const query = useQuery({
-        queryKey: machineId
-            ? queryKeys.machinePiModels(machineId)
-            : ['machine-pi-models', 'unknown'] as const,
+        queryKey: key(machineId ?? 'unknown'),
         queryFn: async () => {
             if (!api || !machineId) {
-                throw new Error('Pi models target unavailable')
+                throw new Error(`${label} models target unavailable`)
             }
-            return await api.getMachinePiModels(machineId)
+            return flavor === 'omp' ? await api.getMachineOmpModels(machineId) : await api.getMachinePiModels(machineId)
         },
         enabled,
         staleTime: 60_000,
@@ -35,11 +37,11 @@ export function usePiModelsForMachine(args: {
         currentModelId: query.data?.currentModelId ?? null,
         isLoading: query.isLoading,
         error: query.data?.success === false
-            ? (query.data.error ?? 'Failed to load Pi models')
+            ? (query.data.error ?? `Failed to load ${label} models`)
             : query.error instanceof Error
                 ? query.error.message
                 : query.error
-                    ? 'Failed to load Pi models'
+                    ? `Failed to load ${label} models`
                     : null,
     }
 }

@@ -1,9 +1,11 @@
 import type { LocalSessionListItem } from '@/lib/localSessionImport'
+import { getFlavorLabel } from '@hapi/protocol'
 import { useTranslation } from '@/lib/use-translation'
 import { LocalSessionImportDialog } from '@/components/LocalSessionImportDialog'
 
-/** Pi-flavored wrapper around the generic import dialog. */
+/** History picker for either Pi RPC runtime. */
 export function PiSessionImportDialog(props: {
+    flavor: 'pi' | 'omp'
     isOpen: boolean
     onClose: () => void
     sessions: LocalSessionListItem[]
@@ -14,6 +16,7 @@ export function PiSessionImportDialog(props: {
     isLoading: boolean
 }) {
     const { t } = useTranslation()
+    const agent = getFlavorLabel(props.flavor)
     return (
         <LocalSessionImportDialog
             isOpen={props.isOpen}
@@ -25,11 +28,11 @@ export function PiSessionImportDialog(props: {
             isPending={props.isPending}
             isLoading={props.isLoading}
             labels={{
-                title: t('piImport.dialog.title'),
-                description: t('piImport.dialog.description'),
-                concurrentWarning: t('piImport.dialog.concurrentWarning'),
-                loading: t('piImport.loading'),
-                empty: t('piImport.empty'),
+                title: t('piImport.dialog.title', { agent }),
+                description: t('piImport.dialog.description', { agent }),
+                concurrentWarning: t('piImport.dialog.concurrentWarning', { agent }),
+                loading: t('piImport.loading', { agent }),
+                empty: t('piImport.empty', { agent }),
                 selectedCount: t('piImport.selectedCount'),
                 clearAll: t('piImport.clearAll'),
                 selectAll: t('piImport.selectAll'),

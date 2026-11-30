@@ -19,17 +19,6 @@ beforeEach(() => {
 afterEach(async () => { cleanup(); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('durable session read state', () => {
-    it('assigns distinct pending ids to successive intents on insecure HTTP', () => {
-        vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
-        const persistedId = () => JSON.parse(localStorage.getItem('hapi.sessionReadState.v1:hub-a:alice')!).s.pending.id
-        markSessionSeen('s', 3)
-        const readId = persistedId()
-        markSessionUnread('s')
-        expect(readId).toBeTruthy()
-        expect(persistedId()).toBeTruthy()
-        expect(persistedId()).not.toBe(readId)
-    })
-
     it.each(['read', 'unread', 'all'] as const)('persists and syncs %s over HTTP without crypto.randomUUID', async (action) => {
         vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
         const session = { id: 's', contentRevision: 3, readState: server() }

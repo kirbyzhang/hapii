@@ -1,9 +1,11 @@
 import type { LocalSessionListItem } from '@/lib/localSessionImport'
+import { getFlavorLabel } from '@hapi/protocol'
 import { useTranslation } from '@/lib/use-translation'
 import { LocalSessionImportActions } from './LocalSessionImportActions'
 
-/** Pi-flavored wrapper around the generic import actions strip. */
+/** History import actions for either Pi RPC runtime. */
 export function PiImportActions(props: {
+    flavor: 'pi' | 'omp'
     selectedSession: LocalSessionListItem | null
     isLoading: boolean
     isDisabled: boolean
@@ -12,14 +14,15 @@ export function PiImportActions(props: {
     onClear: () => void
 }) {
     const { t } = useTranslation()
+    const agent = getFlavorLabel(props.flavor)
     return (
         <LocalSessionImportActions
             labels={{
-                inlineTitle: t('piImport.inline.title'),
-                inlineDescription: t('piImport.inline.description'),
+                inlineTitle: t('piImport.inline.title', { agent }),
+                inlineDescription: t('piImport.inline.description', { agent }),
                 inlineClear: t('piImport.inline.clear'),
                 inlineChoose: t('piImport.inline.choose'),
-                loading: t('piImport.loading')
+                loading: t('piImport.loading', { agent })
             }}
             selectedSession={props.selectedSession}
             isLoading={props.isLoading}

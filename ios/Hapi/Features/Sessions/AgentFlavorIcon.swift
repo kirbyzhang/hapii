@@ -4,7 +4,7 @@ import SwiftUI
 /// (brand SVGs via @lobehub/icons, the same source the web ships; assets live
 /// in `Assets.xcassets/AgentIcons`).
 ///
-/// Color variants (agy/claude/codex/gemini) carry `original` rendering intent
+/// Color variants (agy/claude/codex/gemini/omp) carry `original` rendering intent
 /// so the literal brand fills stay visible on light and dark — the reason the
 /// web picked Color for them. Mono variants (cursor/grok/kimi/opencode/pi)
 /// are template images and inherit the environment foreground style (the
@@ -20,7 +20,7 @@ struct AgentFlavorIconView: View {
     /// Flavors with a bundled `AgentIcons/<flavor>` image set.
     private static let bundledFlavors: Set<String> = [
         "agy", "claude", "codex", "copilot", "cursor",
-        "gemini", "grok", "kimi", "opencode", "pi",
+        "gemini", "grok", "kimi", "opencode", "pi", "omp",
     ]
 
     /// Asset name for a raw `metadata.flavor` value; nil when no icon ships.
@@ -71,7 +71,7 @@ struct AgentFlavorIconView: View {
 private struct AgentFlavorIconPreviewGrid: View {
     private let flavors: [String?] = [
         "agy", "claude", "codex", "copilot", "cursor",
-        "gemini", "grok", "kimi", "opencode", "pi", "mystery",
+        "gemini", "grok", "kimi", "opencode", "pi", "omp", "mystery",
     ]
 
     var body: some View {

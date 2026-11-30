@@ -137,7 +137,7 @@ public enum NewSessionLogic {
         case .claude, .grok: return .bypassPermissions
         case .agy: return .alwaysProceed
         case .codex, .copilot, .cursor, .gemini, .kimi, .opencode: return .yolo
-        case .dsh, .pi, .other: return nil
+        case .dsh, .pi, .omp, .other: return nil
         }
     }
 
@@ -180,7 +180,7 @@ public enum NewSessionLogic {
                 ? trimmedModel
                 : nil
         }
-        let sendsEffort = agent == .claude || agent == .grok || agent == .pi
+        let sendsEffort = agent.supportsEffort
         let sendsReasoningEffort = agent == .codex || agent == .opencode
         let trimmedWorktreeName = form.worktreeName.trimmingCharacters(in: .whitespacesAndNewlines)
         return SpawnRequest(
@@ -191,7 +191,7 @@ public enum NewSessionLogic {
             modelReasoningEffort: (sendsReasoningEffort && form.modelReasoningEffort != "default")
                 ? form.modelReasoningEffort
                 : nil,
-            yolo: (agent == .dsh || usesNativePermissionSelect(agent)) ? nil : form.yolo,
+            yolo: (agent == .dsh || agent == .omp || usesNativePermissionSelect(agent)) ? nil : form.yolo,
             permissionMode: usesNativePermissionSelect(agent) ? form.permissionMode : nil,
             sessionType: form.sessionType,
             worktreeName: (form.sessionType == .worktree && !trimmedWorktreeName.isEmpty)
@@ -224,7 +224,7 @@ public enum NewSessionLogic {
         let efforts: [NewSessionOption]?
         switch agent {
         case .grok: efforts = AgentModelCatalog.grokEffortOptions(response: response, model: next.model)
-        case .pi: efforts = AgentModelCatalog.piEffortOptions(response: response, model: next.model)
+        case .pi, .omp: efforts = AgentModelCatalog.piEffortOptions(response: response, model: next.model)
         default: efforts = nil
         }
         if next.effort != "auto", efforts?.contains(where: { $0.value == next.effort }) != true {

@@ -65,6 +65,7 @@ vi.mock('@/ui/logger', () => ({
 
 vi.mock('./hapiExtension', () => ({
     materializePiExtension: vi.fn(async () => '/materialized/hapi-extension.ts'),
+    materializeOmpConfig: vi.fn(async () => '/materialized/hapi-omp.yaml'),
 }));
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
@@ -124,6 +125,7 @@ const originalDisablePeerTools = process.env.HAPI_DISABLE_PEER_TOOLS;
 const originalPiMcpUrl = process.env.HAPI_PI_MCP_URL;
 
 beforeEach(() => {
+    vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', '/fixture/native-sessions');
     delete process.env.HAPI_DISABLE_PEER_TOOLS;
     delete process.env.HAPI_PI_MCP_URL;
     harness.happyServerStartCount = 0;
@@ -133,6 +135,7 @@ beforeEach(() => {
 });
 
 afterAll(() => {
+    vi.unstubAllEnvs();
     if (originalDisablePeerTools === undefined) {
         delete process.env.HAPI_DISABLE_PEER_TOOLS;
     } else {
@@ -222,6 +225,7 @@ describe('runPi startup', () => {
         harness.session.onUserMessage.mockReset();
         harness.session.onCancelQueuedMessage.mockReset();
         harness.session.emitMessagesConsumed.mockReset();
+        harness.session.emitSessionReady.mockReset();
         harness.session.sendSessionEvent.mockReset();
         harness.session.updateMetadata.mockReset();
         harness.killCount = 0;
@@ -246,6 +250,59 @@ describe('runPi startup', () => {
             { type: 'get_available_models' },
             { type: 'get_commands' },
         ]);
+    });
+
+    it('applies the Oh My Pi startup tier after model selection and before the first prompt', async () => {
+        harness.throwOnGetCommands = false;
+        const running = runPi({ backend: 'omp', workingDirectory: '/work', model: 'openai/target', serviceTier: 'fast' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        const emit = harness.onEvent!;
+        const commands = (type: string) => (harness.sent as Array<{ type: string; id?: string }>).filter(item => item.type === type);
+        const onMessage = harness.session.onUserMessage.mock.calls.at(-1)![0];
+        onMessage({ role: 'user', content: { type: 'text', text: 'first' } }, 'first-id');
+        emit({ type: 'response', command: 'get_state', success: true, data: {
+            isSettled: true, fastModeEnabled: false, fastModeActive: false, model: { id: 'default', provider: 'openai' },
+        } });
+        await completeHistoryBaseline();
+        const catalog = { type: 'response', command: 'get_available_models', success: true, data: {
+            models: [{ id: 'target', provider: 'openai' }],
+        } };
+        emit(catalog);
+        await vi.waitFor(() => expect(commands('set_model')).toHaveLength(1));
+        emit(catalog);
+        expect(commands('set_fast_mode')).toHaveLength(0);
+        emit({ type: 'response', command: 'set_model', id: commands('set_model')[0]!.id, success: true, data: { id: 'target', provider: 'openai' } });
+        await vi.waitFor(() => expect(commands('set_fast_mode')).toHaveLength(1));
+        expect(commands('set_model')).toHaveLength(1);
+        expect(commands('set_fast_mode')[0]).toMatchObject({ enabled: true });
+        expect(commands('prompt')).toHaveLength(0);
+        emit({ type: 'response', command: 'set_fast_mode', id: commands('set_fast_mode')[0]!.id, success: true, data: { enabled: true, active: false } });
+        await vi.waitFor(() => expect(commands('prompt')).toHaveLength(1));
+        expect(harness.session.keepAlive).toHaveBeenCalledWith(expect.any(Boolean), 'remote', expect.objectContaining({ serviceTier: 'fast' }));
+        expect(harness.session.updateMetadata.mock.calls.some(([update]) => update({}).ompFastMode?.enabled && !update({}).ompFastMode.active)).toBe(true);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('rejects a failed Oh My Pi Fast Mode mutation without publishing the requested tier', async () => {
+        harness.throwOnGetCommands = false;
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        const emit = harness.onEvent!;
+        emit({ type: 'response', command: 'get_state', success: true, data: {
+            isSettled: true, fastModeEnabled: false, fastModeActive: false, model: { id: 'unsupported', provider: 'local' },
+        } });
+        await completeHistoryBaseline();
+        harness.session.keepAlive.mockClear();
+        const update = harness.rpcHandlers.get(RPC_METHODS.SetSessionConfig)!({ serviceTier: 'fast' });
+        const rejection = expect(update).rejects.toThrow('unavailable for the current model');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'set_fast_mode', enabled: true })));
+        const setter = harness.sent.find((item) => (item as { type?: string }).type === 'set_fast_mode') as { id: string };
+        emit({ type: 'response', command: 'set_fast_mode', id: setter.id, success: false, error: 'Fast mode is unavailable for the current model.' });
+        await rejection;
+        expect(harness.session.keepAlive).not.toHaveBeenCalledWith(expect.any(Boolean), 'remote', expect.objectContaining({ serviceTier: 'fast' }));
+        harness.onError?.(new Error('finish test'));
+        await running;
     });
 
     it('starts a peer-only HAPI MCP server and passes its URL to Pi', async () => {
@@ -287,6 +344,30 @@ describe('runPi startup', () => {
             { type: 'get_available_models' },
             { type: 'get_commands' },
         ]);
+    });
+
+    it('resumes an Oh My Pi session with its own flavor and the OMP dialect', async () => {
+        await runPi({ backend: 'omp', workingDirectory: '/work', existingSessionId: 'hapi-1', resumeSessionId: 'native-1' });
+
+        expect(harness.transportOptions).toMatchObject({
+            command: 'omp',
+            dialect: 'omp',
+            args: ['--mode', 'rpc', '--extension', '/materialized/hapi-extension.ts', '--allow-home', '--config=/materialized/hapi-omp.yaml', '--resume=native-1'],
+            env: { PI_RPC_EMIT_TITLE: '1' },
+        });
+        expect(bootstrapExistingSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'hapi-1', flavor: 'omp' }));
+    });
+
+    it('ends startup when Oh My Pi does not report session settlement', async () => {
+        harness.throwOnGetCommands = false;
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        expect(harness.cleanupCount).toBe(0);
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'legacy-id' } });
+        await vi.waitFor(() => expect(harness.cleanupCount).toBe(1));
+        await running;
+        expect(harness.session.emitSessionReady).not.toHaveBeenCalled();
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'get_entries' }));
     });
 
     it('bootstraps the existing HAPI row for runner native resume', async () => {
@@ -716,6 +797,38 @@ describe('Pi abort queue boundary', () => {
         expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'next' }));
         vi.useRealTimers();
 
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('releases an Oh My Pi slash-command abort on its native result', async () => {
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: { isSettled: true } });
+        harness.onEvent!({ type: 'response', command: 'get_commands', success: true, data: {
+            commands: [{ name: 'example', description: 'Example command', source: 'extension' }],
+        } });
+        await completeHistoryBaseline();
+
+        const userMessage = (text: string) => ({ role: 'user', content: { type: 'text', text } });
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: ReturnType<typeof userMessage>, localId: string) => void;
+        onUserMessage(userMessage('/example'), 'command-id');
+        onUserMessage(userMessage('next'), 'next-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: '/example' })));
+        const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+
+        const abortPromise = harness.rpcHandlers.get(RPC_METHODS.Abort)!({});
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
+        const abort = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abort.id, command: 'abort', success: true });
+        harness.onEvent!({ type: 'prompt_result', id: prompt.id, agentInvoked: false, status: 'aborted', sessionSettled: true });
+        await vi.waitFor(() => expect(harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries')).toHaveLength(2));
+        const sync = harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries')[1] as { id: string };
+        harness.onEvent!({ type: 'response', id: sync.id, command: 'get_entries', success: true, data: { entries: [], leafId: null } });
+
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'next' })));
+        await expect(abortPromise).resolves.toEqual({ success: true });
         harness.onError?.(new Error('finish test'));
         await running;
     });

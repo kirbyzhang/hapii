@@ -75,6 +75,7 @@ export type PingPeerSessionSummary = {
         machineId?: string | null
         lifecycleState?: string | null
         piSessionId?: string
+        ompSessionId?: string
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
         summary?: { text?: string } | null
@@ -402,28 +403,30 @@ async function waitForPiReady(
     apiUrl: string,
     jwt: string,
     sessionId: string,
+    flavor: 'pi' | 'omp',
     waitActiveSecs: number,
     http: AxiosInstance,
     sleep: (ms: number) => Promise<void>,
     now: () => number,
     onProgress?: (message: string) => void
 ): Promise<void> {
-    // active can precede piSessionId (tiann/hapi#1143). Instant /messages before
+    // active can precede the native ID (tiann/hapi#1143). Instant /messages before
     // get_state settles wedges (Prompt accepted / agent_start / silence).
-    onProgress?.(`flavor=pi - waiting up to ${waitActiveSecs}s for metadata.piSessionId...`)
+    const idField = flavor === 'omp' ? 'ompSessionId' : 'piSessionId'
+    onProgress?.(`flavor=${flavor} - waiting up to ${waitActiveSecs}s for metadata.${idField}...`)
     const deadline = now() + waitActiveSecs * 1000
     while (now() < deadline) {
         const session = await getSession(apiUrl, jwt, sessionId, http)
-        const piSessionId = session.metadata?.piSessionId
-        if (typeof piSessionId === 'string' && piSessionId.length > 0) {
-            onProgress?.(`piSessionId=${piSessionId}`)
+        const nativeId = session.metadata?.[idField]
+        if (session.metadata?.flavor === flavor && typeof nativeId === 'string' && nativeId.length > 0) {
+            onProgress?.(`${idField}=${nativeId}`)
             return
         }
         await sleep(POLL_PI_READY_MS)
     }
     throw new PingPeerError(
         'timeout',
-        `piSessionId never appeared within ${waitActiveSecs}s; refusing to send (would likely wedge - see #1143)`
+        `${idField} never appeared within ${waitActiveSecs}s; refusing to send (would likely wedge - see #1143)`
     )
 }
 
@@ -786,13 +789,14 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
     }
 
     let live = await ensureActive('session went inactive before send; requesting resume...')
-    if (live.metadata?.flavor === 'pi') {
-        await waitForPiReady(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+    const readyFlavor = live.metadata?.flavor
+    if (readyFlavor === 'pi' || readyFlavor === 'omp') {
+        await waitForPiReady(apiUrl, jwt, matched.id, readyFlavor, waitActiveSecs, http, sleep, now, onProgress)
         const beforePiResume = resumed
         live = await ensureActive('session went inactive before send; requesting resume...')
-        if (resumed && !beforePiResume && live.metadata?.flavor === 'pi') {
-            // Fresh agent after mid-wait resume: wait for piSessionId again (#1143).
-            await waitForPiReady(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+        if (resumed && !beforePiResume && live.metadata?.flavor === readyFlavor) {
+            // Fresh agent after mid-wait resume: wait for the native ID again.
+            await waitForPiReady(apiUrl, jwt, matched.id, readyFlavor, waitActiveSecs, http, sleep, now, onProgress)
             live = await ensureActive('session went inactive before send; requesting resume...')
         }
     }

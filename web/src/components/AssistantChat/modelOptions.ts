@@ -195,7 +195,7 @@ export function getModelOptionsForFlavor(
     // prevent falling through to the Claude preset cycler (which would
     // surface unrelated Claude models and let set-session-config push
     // `sonnet`/`opus` ids into a Pi session).
-    if (flavor === 'pi') {
+    if (flavor === 'pi' || flavor === 'omp') {
         return withCurrentModelOption([{ value: null, label: 'Default' }], currentModel)
     }
     return getClaudeModelOptions(currentModel)
@@ -260,7 +260,7 @@ export function getNextModelForFlavor(
     }
     // Pi model list is provided dynamically via piModels prop — pressing
     // Ctrl/Cmd+M must not fall through to the Claude preset cycler.
-    if (flavor === 'pi') {
+    if (flavor === 'pi' || flavor === 'omp') {
         return normalizeCurrentModel(currentModel)
     }
     return getNextClaudeComposerModel(currentModel)

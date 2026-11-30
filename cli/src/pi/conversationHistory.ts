@@ -159,6 +159,7 @@ export class PiConversationHistory {
     constructor(
         private readonly session: PiSession,
         private readonly rpc: PiRpc,
+        private readonly supportsHistoryMutation = true,
     ) {}
 
     setPublishCapabilities(fn: () => Promise<void>): void {
@@ -276,9 +277,11 @@ export class PiConversationHistory {
         // replay entries and break FIFO pairing. Empty increments keep cursor.
         if (result.entries.length > 0) {
             this.appendCursor = result.entries[result.entries.length - 1]!.id
+        }
+        if (result.entries.length > 0 || this.session.backend === 'omp') {
             const entryIds = this.getEntryIds()
             const points = this.getHistoryPoints()
-            this.session.updateMetadata((metadata) => this.metadataWithLocators(metadata, entryIds, points))
+            this.session.updateMetadata((metadata) => this.metadataWithLocators(metadata, entryIds, points, result.leafId))
         }
     }
 
@@ -286,6 +289,13 @@ export class PiConversationHistory {
         if (this.historySyncDisabled) return
         if (this.states.forkCurrent !== 'unknown' && this.states.forkAtMessage !== 'unknown'
             && this.states.rewindToMessage !== 'unknown') return
+        if (!this.supportsHistoryMutation) {
+            this.states = markUnsupported(this.states, 'forkCurrent')
+            this.states = markUnsupported(this.states, 'forkAtMessage')
+            this.states = markUnsupported(this.states, 'rewindToMessage')
+            await this.publishCapabilities?.()
+            return
+        }
         try {
             // Both reads are side-effect free and exist together with Pi 0.83's
             // clone/fork APIs. Do not expose controls before this succeeds.
@@ -729,13 +739,17 @@ export class PiConversationHistory {
     private metadataWithLocators(
         metadata: Metadata,
         entryIds: Record<string, string>,
-        points: Record<string, true>
+        points: Record<string, true>,
+        activeLeafId?: string | null,
     ): Metadata {
         const next: Metadata = {
             ...metadata,
             conversationHistoryEntryIds: entryIds,
             conversationHistoryPoints: points,
-            ...(this.appendCursor ? { piHistoryLeafEntryId: this.appendCursor } : {})
+            ...(this.session.backend === 'pi' && this.appendCursor ? { piHistoryLeafEntryId: this.appendCursor } : {})
+        }
+        if (this.session.backend === 'omp' && activeLeafId !== undefined) {
+            next.ompHistoryLeafEntryId = activeLeafId ?? undefined
         }
         if (Object.keys(entryIds).length === 0) delete next.conversationHistoryEntryIds
         if (Object.keys(points).length === 0) delete next.conversationHistoryPoints
@@ -769,14 +783,14 @@ export class PiConversationHistory {
         this.observedEntryIds.add(entry.id)
         this.appendCursor = entry.id
         if (!isUserEntry(entry)) {
-            if (persistMetadata) {
+            if (persistMetadata && this.session.backend === 'pi') {
                 this.session.updateMetadata((metadata) => ({ ...metadata, piHistoryLeafEntryId: entry.id }))
             }
             return
         }
         const pending = this.pendingUserEntries.shift()
         if (!pending || this.entryIdByLocalId.has(pending.localId)) {
-            if (persistMetadata) {
+            if (persistMetadata && this.session.backend === 'pi') {
                 this.session.updateMetadata((metadata) => ({ ...metadata, piHistoryLeafEntryId: entry.id }))
             }
             return
@@ -786,7 +800,7 @@ export class PiConversationHistory {
         if (!persistMetadata) return
         this.session.updateMetadata((metadata) => ({
             ...metadata,
-            piHistoryLeafEntryId: entry.id,
+            ...(this.session.backend === 'pi' ? { piHistoryLeafEntryId: entry.id } : {}),
             conversationHistoryPoints: {
                 ...metadata.conversationHistoryPoints,
                 [localId]: true as const,

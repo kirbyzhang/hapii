@@ -31,6 +31,7 @@ struct AgentModelCatalogTests {
     @Test func scopesFollowTheWebAgentDescriptors() {
         #expect(AgentModelCatalog.scope(for: .agy) == .machine)
         #expect(AgentModelCatalog.scope(for: .pi) == .machine)
+        #expect(AgentModelCatalog.scope(for: .omp) == .machine)
         #expect(AgentModelCatalog.scope(for: .grok) == .directory)
         #expect(AgentModelCatalog.scope(for: .opencode) == .directory)
         #expect(AgentModelCatalog.scope(for: .claude) == nil)

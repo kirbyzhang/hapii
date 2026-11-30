@@ -255,6 +255,18 @@ describe('SessionHeader', () => {
         expect(screen.queryByText('effort default')).not.toBeInTheDocument()
     })
 
+    it.each([true, false])('shows the Oh My Pi Fast badge only when the native tier is active (%s)', (active) => {
+        renderHeader(baseSession({
+            serviceTier: 'fast',
+            metadata: {
+                flavor: 'omp', path: '/repo', host: 'machine',
+                ompFastMode: { enabled: true, active, supported: true }
+            }
+        }))
+
+        expect(Boolean(screen.queryByTestId('session-header-fast'))).toBe(active)
+    })
+
     it('shows Pi ordinary effort as effort metadata', () => {
         renderHeader(baseSession({
             metadata: { flavor: 'pi', path: '/repo', host: 'machine' },

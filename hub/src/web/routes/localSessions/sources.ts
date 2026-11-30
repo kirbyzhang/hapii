@@ -34,6 +34,7 @@ import { normalizeComparableText, stableSerializeContent } from './compare'
 
 export type LocalSessionNativeIdKey =
     | 'piSessionId'
+    | 'ompSessionId'
     | 'opencodeSessionId'
     | 'claudeSessionId'
     | 'claudeSessionIdHistory'
@@ -50,7 +51,7 @@ export type HubLocalSessionSource = {
     /** How the target HAPI session and the delta are found. */
     match: {
         strategy: 'anchored'
-        cursorKey?: 'piHistoryLeafEntryId'
+        cursorKey?: 'piHistoryLeafEntryId' | 'ompHistoryLeafEntryId'
         /** Maps stored and transcript content to the fields that must stay equal. */
         canonicalContent?: (content: unknown) => unknown
     }
@@ -214,6 +215,18 @@ export const OPENCODE_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
             ? opencodeToTranscript(raw as OpencodeLocalSessionWithMessages)
             : opencodeToTranscriptSummary(raw as OpencodeLocalSessionSummary)
     }
+}
+
+export const OMP_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
+    flavor: 'omp',
+    displayName: 'Oh My Pi',
+    routeBase: 'omp',
+    nativeIdKeys: ['ompSessionId'],
+    match: { strategy: 'anchored', cursorKey: 'ompHistoryLeafEntryId' },
+    lifecycleOnCreate: 'archived',
+    batch: 'continue',
+    importLimit: 200,
+    requiredMachineCapability: MACHINE_CAPABILITIES.LocalSessionImport,
 }
 
 export const CLAUDE_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {

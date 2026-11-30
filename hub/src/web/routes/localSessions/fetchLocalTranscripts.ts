@@ -33,7 +33,11 @@ export async function fetchLocalSessions(options: {
         if (!result.success) {
             return { success: false, error: result.error, machineId: machine.id }
         }
-        return { success: true, sessions: [...result.sessions], machineId: machine.id }
+        return {
+            success: true,
+            sessions: result.sessions.filter((session) => session.flavor === source.flavor),
+            machineId: machine.id
+        }
     }
 
     const legacy = source.legacy

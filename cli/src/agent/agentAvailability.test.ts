@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,21 @@ async function makeExecutable(directory: string, name: string): Promise<string> 
 }
 
 describe('agent executable resolution', () => {
+    it.skipIf(process.platform === 'win32')('checks Pi and Oh My Pi executables independently', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-pi-backend-'))
+        try {
+            await makeExecutable(directory, 'omp')
+            const env = { PATH: directory }
+            expect(getAgentAvailability('pi', env)).toEqual({ agent: 'pi', available: false, reason: 'not_found' })
+            expect(getAgentAvailability('omp', env)).toEqual({ agent: 'omp', available: true })
+            await makeExecutable(directory, 'pi')
+            expect(getAgentLaunchCommand('pi', env)).toBe('pi')
+            expect(getAgentLaunchCommand('omp', env)).toBe('omp')
+        } finally {
+            await rm(directory, { recursive: true, force: true })
+        }
+    })
+
     it('resolves commands from PATH and absolute environment overrides', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
         const copilot = await makeExecutable(directory, 'copilot-custom')

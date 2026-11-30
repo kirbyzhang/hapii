@@ -159,8 +159,8 @@ export function mergeSessionMetadataForSessionMerge(
  * transcript from. Two sessions recorded on different machines are
  * therefore separate conversations even when the native ids collide
  * (copied or shared agent homes): dedup must not merge one into the other.
- * Rows without a machine keep the id-only match. Pi and OpenCode are
- * scoped strictly by their dedupe key instead.
+ * Rows without a machine keep the id-only match. Pi, Oh My Pi, and OpenCode
+ * are scoped strictly by their dedupe key instead.
  */
 function isDistinctNativeIdentity(
     field: string,
@@ -175,6 +175,10 @@ function isDistinctNativeIdentity(
         && typeof b.machineId === 'string'
         && a.machineId !== b.machineId
 }
+
+type NativeSessionIdField = 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId'
+    | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'ompSessionId' | 'agySessionId' | 'copilotSessionId'
+const MACHINE_SCOPED_NATIVE_SESSION_IDS = new Set<NativeSessionIdField>(['piSessionId', 'ompSessionId', 'opencodeSessionId'])
 
 export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
@@ -1262,11 +1266,11 @@ export class SessionCache {
                 }
             }
             session.model = normalizedModel
-            // Pi requires provider + modelId to uniquely identify a model.
-            // Persist the provider-qualified form in metadata so web can
-            // resolve the exact model even when two providers share a modelId.
-            if (session.metadata?.flavor === 'pi') {
-                this.persistPiSelectedModel(session, piModelObject)
+            // Pi and Oh My Pi identify a model by provider and modelId together.
+            const flavor = session.metadata?.flavor
+            if (flavor === 'pi' || flavor === 'omp') {
+                const field = flavor === 'omp' ? 'ompSelectedModel' : 'piSelectedModel'
+                this.persistProviderSelectedModel(session, field, piModelObject)
             }
             this.markRuntimeConfigUpdated(sessionId, 'model', appliedAt)
         }
@@ -2883,13 +2887,17 @@ export class SessionCache {
         session.metadataVersion = result.version
     }
 
-    private persistPiSelectedModel(session: Session, piSelected: { provider: string; modelId: string } | null): void {
+    private persistProviderSelectedModel(
+        session: Session,
+        field: 'piSelectedModel' | 'ompSelectedModel',
+        selection: { provider: string; modelId: string } | null
+    ): void {
         const currentMetadata = session.metadata
-        if (!currentMetadata || currentMetadata.piSelectedModel === piSelected) {
+        if (!currentMetadata || currentMetadata[field] === selection) {
             return
         }
 
-        const nextMetadata = { ...currentMetadata, piSelectedModel: piSelected }
+        const nextMetadata = { ...currentMetadata, [field]: selection }
         const result = this.store.sessions.updateSessionMetadata(
             session.id,
             nextMetadata,
@@ -2936,15 +2944,18 @@ export class SessionCache {
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
-        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId', value: string) => {
-            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
+    ): { field: NativeSessionIdField; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: NativeSessionIdField, value: string) => {
+            const machineScoped = MACHINE_SCOPED_NATIVE_SESSION_IDS.has(field)
             return {
                 field,
                 value,
                 dedupeKey: machineScoped ? `${field}:${metadata.machineId ?? 'unscoped'}:${value}` : `${field}:${value}`,
                 ...(machineScoped && metadata.machineId ? { machineId: metadata.machineId } : {})
             }
+        }
+        if (metadata.flavor === 'omp') {
+            return metadata.ompSessionId ? scoped('ompSessionId', metadata.ompSessionId) : null
         }
         if (metadata.codexSessionId) return scoped('codexSessionId', metadata.codexSessionId)
         if (metadata.claudeSessionId) return scoped('claudeSessionId', metadata.claudeSessionId)
@@ -3006,7 +3017,7 @@ export class SessionCache {
                 const passSession = currentSession ?? session
                 const passMetadata = currentSession?.metadata ?? session.metadata
                 const candidates: { id: string; session: Session }[] = []
-                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
+                const machineScoped = MACHINE_SCOPED_NATIVE_SESSION_IDS.has(agentId.field)
                 if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
                     if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
                         candidates.push({ id: passSessionId, session: currentSession })
@@ -3016,6 +3027,7 @@ export class SessionCache {
                     if (existingId === passSessionId) continue
                     if (existing.namespace !== passSession.namespace) continue
                     if (!existing.metadata) continue
+                    if ((existing.metadata.flavor === 'omp') !== (agentId.field === 'ompSessionId')) continue
                     if (existing.metadata[agentId.field] !== agentId.value) continue
                     if (machineScoped && existing.metadata.machineId !== agentId.machineId) continue
                     if (isDistinctNativeIdentity(agentId.field, passMetadata, existing.metadata)) continue

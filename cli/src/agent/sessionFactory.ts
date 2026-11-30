@@ -173,6 +173,8 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.kimiSessionId !== undefined) preserved.kimiSessionId = metadata.kimiSessionId
     if (metadata.copilotSessionId !== undefined) preserved.copilotSessionId = metadata.copilotSessionId
     if (metadata.piSessionId !== undefined) preserved.piSessionId = metadata.piSessionId
+    if (metadata.ompSessionId !== undefined) preserved.ompSessionId = metadata.ompSessionId
+    if (metadata.ompHistoryLeafEntryId !== undefined) preserved.ompHistoryLeafEntryId = metadata.ompHistoryLeafEntryId
     if (metadata.dshSessionId !== undefined) preserved.dshSessionId = metadata.dshSessionId
     if (metadata.piResumeAttempt !== undefined) preserved.piResumeAttempt = metadata.piResumeAttempt
     if (metadata.ptyResumeAttempt !== undefined) preserved.ptyResumeAttempt = metadata.ptyResumeAttempt
@@ -183,8 +185,10 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     // Preserve cached Pi model list so the web can show models immediately
     // on inactive-session view without waiting for an RPC round-trip.
     if (metadata.piAvailableModels !== undefined) preserved.piAvailableModels = metadata.piAvailableModels
+    if (metadata.ompAvailableModels !== undefined) preserved.ompAvailableModels = metadata.ompAvailableModels
     // Preserve provider-qualified Pi model selection (disambiguates duplicate modelIds).
     if (metadata.piSelectedModel !== undefined) preserved.piSelectedModel = metadata.piSelectedModel
+    if (metadata.ompSelectedModel !== undefined) preserved.ompSelectedModel = metadata.ompSelectedModel
     // Preserve structured PR links across resume/bootstrap rebuilds (tiann/hapi#1160).
     if (metadata.externalRefs !== undefined) preserved.externalRefs = metadata.externalRefs
     if (metadata.conversationHistoryPoints !== undefined) {

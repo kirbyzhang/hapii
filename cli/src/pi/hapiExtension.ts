@@ -402,12 +402,22 @@ async function fileExists(path: string): Promise<boolean> {
  * errors as fatal. If `rename` loses a race against another launcher that
  * already published the file, the existing copy is kept.
  */
-export async function materializePiExtension(targetDir?: string): Promise<string> {
+export function materializePiExtension(targetDir?: string): Promise<string> {
+    return materializePiRuntimeFile('hapi-extension.ts', PI_EXTENSION_SOURCE, targetDir);
+}
+
+export function materializeOmpConfig(): Promise<string> {
+    // A new HAPI session always starts a fresh native session. Explicit resume
+    // is handled by the separate --resume argument.
+    return materializePiRuntimeFile('hapi-omp.yaml', 'autoResume: false\n');
+}
+
+async function materializePiRuntimeFile(filename: string, content: string, targetDir?: string): Promise<string> {
     const dir = targetDir ?? join(configuration.happyHomeDir, 'runtime', packageJson.version, 'pi');
-    const file = join(dir, 'hapi-extension.ts');
+    const file = join(dir, filename);
     await mkdir(dir, { recursive: true });
     const temporaryFile = `${file}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temporaryFile, PI_EXTENSION_SOURCE, 'utf8');
+    await writeFile(temporaryFile, content, 'utf8');
     try {
         await rename(temporaryFile, file);
     } catch (error) {

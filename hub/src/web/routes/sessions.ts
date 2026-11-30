@@ -1631,8 +1631,8 @@ export function createSessionsRoutes(
         }
 
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'codex') {
-            return c.json({ error: 'Fast mode is only supported for Codex sessions' }, 400)
+        if (flavor !== 'codex' && flavor !== 'omp') {
+            return c.json({ error: 'Fast mode is only supported for Codex and Oh My Pi sessions' }, 400)
         }
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             return c.json({ error: 'Fast mode can only be changed for remote sessions' }, 409)
@@ -1642,6 +1642,16 @@ export function createSessionsRoutes(
         const parsed = SessionServiceTierRequestSchema.safeParse(body)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        if (flavor === 'omp') {
+            const fastMode = sessionResult.session.metadata?.ompFastMode
+            if (!fastMode) {
+                return c.json({ error: 'This Oh My Pi session has not reported Fast Mode support. Reopen it with the current runner.' }, 409)
+            }
+            if (parsed.data.serviceTier === 'fast' && !fastMode.supported) {
+                return c.json({ error: 'Fast mode is unavailable for the current Oh My Pi model' }, 409)
+            }
         }
 
         try {
@@ -2672,38 +2682,28 @@ export function createSessionsRoutes(
         }
     })
 
-    // Helper: guard + flavor check + error handling for Pi session endpoints
-    async function withPiSession(
-        c: Context<WebAppEnv>,
-        handler: (ctx: { sessionId: string; engine: SyncEngine }) => Promise<Response>
-    ): Promise<Response> {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
+    for (const flavor of ['pi', 'omp'] as const) {
+        app.get(`/sessions/:id/${flavor}-models`, async (c) => {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) return engine
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
+            const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+            if (sessionResult instanceof Response) return sessionResult
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'pi') {
-            return c.json({ success: false, error: 'Not a Pi session' }, 400)
-        }
-
-        try {
-            return await handler({ sessionId: sessionResult.sessionId, engine })
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Internal error'
-            }, 500)
-        }
+            if (sessionResult.session.metadata?.flavor !== flavor) {
+                const expectedSession = flavor === 'omp' ? 'an Oh My Pi session' : 'a Pi session'
+                return c.json({ success: false, error: `Not ${expectedSession}` }, 400)
+            }
+            try {
+                return c.json(await engine.listPiModelsForSession(sessionResult.sessionId, flavor))
+            } catch (error) {
+                return c.json({
+                    success: false,
+                    error: error instanceof Error ? error.message : 'Internal error'
+                }, 500)
+            }
+        })
     }
-
-    // --- Pi models ---
-    app.get('/sessions/:id/pi-models', (c) =>
-        withPiSession(c, async ({ sessionId, engine }) =>
-            c.json(await engine.listPiModelsForSession(sessionId))
-        )
-    )
 
     return app
 }

@@ -103,7 +103,7 @@ extension AgentFlavor {
             return [.requestReview, .acceptEdits, .plan, .alwaysProceed]
         case .cursor:
             return [.default, .plan, .ask, .debug, .autoReview, .yolo]
-        case .pi:
+        case .pi, .omp:
             return []
         case .claude, .other:
             return [.default, .acceptEdits, .auto, .bypassPermissions, .plan]

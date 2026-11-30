@@ -169,6 +169,87 @@ describe('PiTransport', () => {
         });
     });
 
+    describe('Oh My Pi dialect', () => {
+        function startOmp() {
+            const transport = new PiTransport({ command: 'omp', args: ['--mode', 'rpc'], cwd: '/work', dialect: 'omp' });
+            const handler = vi.fn();
+            transport.onEvent(handler);
+            transport.start();
+            const emit = (...frames: unknown[]) => mockProcess.stdout.emit('data', frames.map(frame => JSON.stringify(frame) + '\n').join(''));
+            return { transport, handler, emit };
+        }
+
+        it('maps the command catalog both ways without classifying OMP builtins as skills', () => {
+            const { transport, handler, emit } = startOmp();
+            const request = { type: 'get_commands' as const, id: '5' };
+            transport.send(request);
+            expect(mockProcess.stdin.write).toHaveBeenCalledWith('{"type":"get_available_commands","id":"5"}\n');
+
+            const supported = [
+                { name: 'review', source: 'extension' },
+                { name: 'skill:review', source: 'skill' },
+            ];
+            const prompts = [
+                { name: 'plan-template', source: 'custom' },
+                { name: 'review-template', source: 'file' },
+                { name: 'mcp-template', source: 'mcp_prompt' },
+            ];
+            const commands = [{ name: 'help', source: 'builtin' }, { name: 'fast', source: 'builtin' }, ...supported, ...prompts];
+            emit({ type: 'response', command: 'get_available_commands', id: '5', success: true, data: { commands } },
+                { type: 'available_commands_update', commands },
+                { type: 'response', command: 'get_available_commands', id: '6', success: false, error: 'Unavailable' });
+            const response = { type: 'response', command: 'get_commands', success: true, data: {
+                commands: [{ name: 'fast', source: 'extension' }, ...supported, ...prompts.map(prompt => ({ ...prompt, source: 'prompt' }))],
+            } };
+            expect(handler.mock.calls).toEqual([
+                [{ ...response, id: '5' }],
+                [response],
+                [{ type: 'response', command: 'get_commands', id: '6', success: false, error: 'Unavailable' }],
+            ]);
+        });
+
+        it('waits for session settlement after both a yield and terminal agent_end and translates the title', () => {
+            const { handler, emit } = startOmp();
+            const yielded = { type: 'agent_end', messages: [], isTerminal: false, yielded: true };
+            const terminal = { type: 'agent_end', messages: [], isTerminal: true, yielded: true };
+            emit(yielded, terminal, { type: 'session_settled' }, { type: 'session_info_update', title: 'New title' });
+            expect(handler.mock.calls).toEqual([
+                [{ ...yielded, willRetry: true }],
+                [{ ...terminal, willRetry: true }],
+                [{ type: 'agent_settled' }],
+                [{ type: 'session_info_changed', name: 'New title' }],
+            ]);
+        });
+
+        it('cancels unsupported and secret dialogs without forwarding their contents or changing confirmation', () => {
+            const { handler, emit } = startOmp();
+            const confirm = { type: 'extension_ui_request', id: '4', method: 'confirm', title: 'Allow?', message: 'A normal confirmation' };
+            emit(
+                { type: 'extension_ui_request', id: '1', method: 'form', html: '<form>private input</form>' },
+                { type: 'extension_ui_request', id: '2', method: 'input', secret: true, title: 'Password' },
+                { type: 'extension_ui_request', id: '3', method: 'select', selectionMarker: 'checkbox', options: ['Read', 'Write'] },
+                confirm,
+                { type: 'extension_ui_request', id: '5', method: 'ask', questions: [] },
+            );
+            expect(handler.mock.calls).toEqual([[confirm]]);
+            expect(vi.mocked(mockProcess.stdin.write).mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual(
+                ['1', '2', '3', '5'].map(id => ({ type: 'extension_ui_response', id, cancelled: true }))
+            );
+        });
+
+        it('keeps Pi commands and lifecycle frames unchanged when no dialect is set', () => {
+            const transport = new PiTransport({ command: 'pi', args: ['--mode', 'rpc'], cwd: '/work' });
+            const handler = vi.fn();
+            transport.onEvent(handler);
+            transport.start();
+            transport.send({ type: 'get_commands' });
+            expect(mockProcess.stdin.write).toHaveBeenCalledWith('{"type":"get_commands"}\n');
+            const event = { type: 'agent_end', messages: [] };
+            mockProcess.stdout.emit('data', JSON.stringify(event) + '\n');
+            expect(handler.mock.calls).toEqual([[event]]);
+        });
+    });
+
     describe('kill()', () => {
         it('should send SIGTERM to the process', () => {
             const transport = new PiTransport({ command: 'pi', args: ['--mode', 'rpc'], cwd: '/work' });

@@ -256,6 +256,7 @@ export const MetadataSchema = z.object({
     kimiSessionId: z.string().optional(),
     copilotSessionId: z.string().optional(),
     piSessionId: z.string().optional(),
+    ompSessionId: z.string().optional(),
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
@@ -383,6 +384,7 @@ export const MetadataSchema = z.object({
     // Latest Pi append-log entry observed by HAPI. Import uses it as the
     // incremental cursor so native history already streamed live is not copied twice.
     piHistoryLeafEntryId: z.string().optional(),
+    ompHistoryLeafEntryId: z.string().optional(),
     piImportState: z.object({
         state: z.enum(['importing', 'complete', 'failed', 'diverged']),
         machineId: z.string(),
@@ -407,11 +409,18 @@ export const MetadataSchema = z.object({
     // Cached Pi model list — written by CLI, read by web (inactive session fallback).
     // Minimal shape: each entry must have modelId; other fields (provider, name, etc.) pass through.
     piAvailableModels: z.array(z.object({ modelId: z.string() }).passthrough()).optional(),
+    ompAvailableModels: z.array(z.object({ modelId: z.string() }).passthrough()).optional(),
     // Pi-selected model with provider identity. The legacy `session.model`
     // field stores only modelId (shared across all flavors); this preserves
     // the provider so web can resolve the exact model when two providers
     // share a modelId.
     piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
+    ompSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
+    ompFastMode: z.object({
+        enabled: z.boolean(),
+        active: z.boolean(),
+        supported: z.boolean(),
+    }).optional(),
     // Structured session↔contribution links (e.g. GitHub PRs). tiann/hapi#1160.
     externalRefs: ExternalRefsSchema.optional(),
     lastModelError: z.object({

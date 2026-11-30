@@ -386,7 +386,7 @@ type MachineGroup = {
 export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
-const MACHINE_LOCAL_AGENT_FLAVORS = new Set(['codex', 'claude', 'pi', 'opencode'])
+const MACHINE_LOCAL_AGENT_FLAVORS = new Set(['codex', 'claude', 'pi', 'omp', 'opencode'])
 
 export function getSessionDedupKey(session: SessionSummary): string | null {
     const agentId = session.metadata?.agentSessionId?.trim()
@@ -2685,23 +2685,13 @@ export function SessionList(props: {
     }
 
     const getPreviousGroupVisibleCount = (group: SessionGroup, current: number): number => {
-        const visibleCount = getVisibleSessionPreview(group.sessions, {
+        const requiredCount = getVisibleSessionPreview(group.sessions, {
             selectedSessionId,
-            limit: current,
+            limit: 0,
             isUnread: previewIsUnread
         }).length
-        let previous = getPreviousSessionVisibleCount(current, sessionPreviewLimit)
-        // Connected/selected rows can fill several preview batches by themselves.
-        // Skip caps that would hide nothing so the smallest view remains
-        // reachable while keeping connected, unread, and selected rows visible.
-        while (previous > 0 && getVisibleSessionPreview(group.sessions, {
-            selectedSessionId,
-            limit: previous,
-            isUnread: previewIsUnread
-        }).length >= visibleCount) {
-            previous = getPreviousSessionVisibleCount(previous, sessionPreviewLimit)
-        }
-        return previous
+        // The preview is already at its minimum when required rows fill the cap.
+        return requiredCount >= current ? 0 : getPreviousSessionVisibleCount(current, sessionPreviewLimit)
     }
 
     const showMoreSessions = (group: SessionGroup) => {

@@ -25,6 +25,26 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+describe('useSessionActions - Oh My Pi Fast Mode', () => {
+    it.each([true, false])('requires a supported remote session (%s)', async (supported) => {
+        const setServiceTier = vi.fn().mockResolvedValue(undefined)
+        const api = { setServiceTier } as unknown as ApiClient
+        const { result } = renderHook(
+            () => useSessionActions(api, 'session-A', 'omp', false, supported),
+            { wrapper: createWrapper() },
+        )
+        await act(async () => {
+            if (supported) {
+                await result.current.setServiceTier('fast')
+                expect(setServiceTier).toHaveBeenCalledWith('session-A', 'fast')
+            } else {
+                await expect(result.current.setServiceTier('fast')).rejects.toThrow('Fast mode is unavailable')
+                expect(setServiceTier).not.toHaveBeenCalled()
+            }
+        })
+    })
+})
+
 describe('useSessionActions - local archive progress', () => {
     it('does not subscribe each action consumer to the shared mutation cache', () => {
         const client = new QueryClient()

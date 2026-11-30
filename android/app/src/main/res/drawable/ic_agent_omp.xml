@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Oh My Pi v19.2.1 assets/icon.svg, centered on a dark tile.
+     Source and MIT notice: web/public/licenses/oh-my-pi.txt. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path
+        android:fillColor="#0d0d0d"
+        android:pathData="M18,0 H102 A18,18 0,0 1,120,18 V102 A18,18 0,0 1,102,120 H18 A18,18 0,0 1,0,102 V18 A18,18 0,0 1,18,0 Z" />
+    <group android:translateY="15">
+        <path
+            android:fillColor="#fafafa"
+            android:pathData="M12,8 H108 A2,2 0,0 1,110,10 V18 A2,2 0,0 1,108,20 H12 A2,2 0,0 1,10,18 V10 A2,2 0,0 1,12,8 Z" />
+        <path
+            android:fillColor="#fafafa"
+            android:pathData="M27,20 H35 A2,2 0,0 1,37,22 V80 A2,2 0,0 1,35,82 H27 A2,2 0,0 1,25,80 V22 A2,2 0,0 1,27,20 Z" />
+        <path
+            android:fillColor="#fafafa"
+            android:pathData="M77,20 H85 A2,2 0,0 1,87,22 V63 A2,2 0,0 1,85,65 H77 A2,2 0,0 1,75,63 V22 A2,2 0,0 1,77,20 Z" />
+        <path
+            android:fillColor="#f97316"
+            android:pathData="M74,55 H88 A3,3 0,0 1,91,58 V68 A3,3 0,0 1,88,71 H74 A3,3 0,0 1,71,68 V58 A3,3 0,0 1,74,55 Z" />
+        <path
+            android:fillColor="#0d0d0d"
+            android:pathData="M77,59 H78 A1,1 0,0 1,79,60 V66 A1,1 0,0 1,78,67 H77 A1,1 0,0 1,76,66 V60 A1,1 0,0 1,77,59 Z" />
+        <path
+            android:fillColor="#0d0d0d"
+            android:pathData="M83,59 H84 A1,1 0,0 1,85,60 V66 A1,1 0,0 1,84,67 H83 A1,1 0,0 1,82,66 V60 A1,1 0,0 1,83,59 Z" />
+        <path
+            android:fillColor="#f97316"
+            android:fillAlpha="0.8"
+            android:pathData="M16,14 A2,2 0,1 1,20,14 A2,2 0,1 1,16,14 Z" />
+        <path
+            android:fillColor="#f97316"
+            android:fillAlpha="0.8"
+            android:pathData="M100,14 A2,2 0,1 1,104,14 A2,2 0,1 1,100,14 Z" />
+    </group>
+</vector>

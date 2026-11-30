@@ -35,7 +35,7 @@ describe('CLI entrypoint', () => {
         vi.spyOn(console, 'log').mockImplementation(() => {})
         vi.spyOn(console, 'error').mockImplementation(() => {})
         resolveCommandMock.mockImplementation(async (args: string[]) => ({
-            command: { name: args[0], requiresRuntimeAssets: args[0] !== 'pi', run: runMock },
+            command: { name: args[0], requiresRuntimeAssets: args[0] !== 'pi' && args[0] !== 'omp', run: runMock },
             context: { args, subcommand: args[0], commandArgs: args.slice(1) }
         }))
     })
@@ -64,14 +64,14 @@ describe('CLI entrypoint', () => {
         expect(runMock).not.toHaveBeenCalled()
     })
 
-    it.each(['claude', 'codex', 'pi'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {
+    it.each(['claude', 'codex', 'pi', 'omp'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {
         getCliArgsMock.mockReturnValue([])
         selectAgentMock.mockResolvedValue({ type: 'selected', agent })
         await runCli()
 
         expect(runMock).toHaveBeenCalledWith({ args: [agent], subcommand: agent, commandArgs: [] })
         expect(selectAgentMock).toHaveBeenCalledOnce()
-        if (agent === 'pi') expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
+        if (agent === 'pi' || agent === 'omp') expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
         else expect(ensureRuntimeAssetsMock).toHaveBeenCalledOnce()
     })
 

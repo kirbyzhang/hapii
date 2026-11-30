@@ -31,6 +31,13 @@ describe('agent config descriptors', () => {
         }))
     })
 
+    test('exposes model-dependent service tier for Oh My Pi while Pi has no such setting', () => {
+        expect(getAgentConfigDescriptor('omp').fields).toContainEqual({
+            id: 'serviceTier', section: 'settings', kind: 'select', optionSource: 'model', availability: 'both'
+        })
+        expect(getAgentConfigDescriptor('pi').fields.some((field) => field.id === 'serviceTier')).toBe(false)
+    })
+
     test('reports DSH permission as managed by its ACP composition', () => {
         const descriptor = getAgentConfigDescriptor('dsh')
         expect(descriptor.fields).toEqual([expect.objectContaining({
@@ -40,8 +47,8 @@ describe('agent config descriptors', () => {
         })])
     })
 
-    test('reports Pi permission as managed rather than pretending YOLO applies', () => {
-        const descriptor = getAgentConfigDescriptor('pi')
+    test.each(['pi', 'omp'] as const)('reports %s permissions as managed', (flavor) => {
+        const descriptor = getAgentConfigDescriptor(flavor)
         expect(descriptor.fields).toContainEqual(expect.objectContaining({
             id: 'permission',
             kind: 'status',

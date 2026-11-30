@@ -959,8 +959,8 @@ public final class ChatInteractor {
         let agent = currentFlavor().map(AgentFlavor.init(rawValue:))
         var selection = model.map(ModelSelection.id)
         var reference: PiModelReference?
-        if agent == .pi, let model, case .loaded(let response) = agentModels,
-           let row = AgentModelCatalog.selectedModel(response, flavor: .pi, value: model),
+        if let agent, agent.usesProviderQualifiedModels, let model, case .loaded(let response) = agentModels,
+           let row = AgentModelCatalog.selectedModel(response, flavor: agent, value: model),
            let provider = row.provider {
             reference = PiModelReference(provider: provider, modelId: row.modelId)
             selection = .catalogReference(provider: provider, modelId: row.modelId)
@@ -970,7 +970,11 @@ public final class ChatInteractor {
             optimistic: { session in
                 if let reference {
                     session.model = reference.modelId
-                    session.metadata?.piSelectedModel = reference
+                    if agent == .omp {
+                        session.metadata?.ompSelectedModel = reference
+                    } else {
+                        session.metadata?.piSelectedModel = reference
+                    }
                 } else {
                     session.model = model
                 }

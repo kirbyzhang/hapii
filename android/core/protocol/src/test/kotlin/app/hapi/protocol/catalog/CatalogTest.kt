@@ -78,6 +78,7 @@ class CatalogTest {
         )
         // Pi has no runtime permission switching.
         assertTrue(PermissionModes.forFlavor("pi").isEmpty())
+        assertTrue(PermissionModes.forFlavor("omp").isEmpty())
         // Unknown / null flavors fall back to the Claude list.
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor(null))
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor("mystery-agent"))
@@ -93,7 +94,7 @@ class CatalogTest {
     @Test
     fun `agent flavors match AGENT_FLAVORS and CREATABLE excludes gemini`() {
         assertEquals(
-            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
+            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi", "omp"),
             AgentFlavor.KNOWN.map { it.id }
         )
         assertFalse(AgentFlavor.CREATABLE.contains(AgentFlavor.Gemini))
@@ -102,6 +103,7 @@ class CatalogTest {
         assertEquals(AgentFlavor.Other("newagent"), AgentFlavor.from("newagent"))
         assertNull(AgentFlavor.from(null))
         assertTrue(AgentFlavor.isKnown("pi"))
+        assertEquals(AgentFlavor.Omp, AgentFlavor.from("omp"))
         assertFalse(AgentFlavor.isKnown("newagent"))
     }
 
@@ -110,6 +112,8 @@ class CatalogTest {
         assertTrue(Flavors.supportsEffort("claude"))
         assertTrue(Flavors.supportsEffort("grok"))
         assertTrue(Flavors.supportsEffort("pi"))
+        assertTrue(Flavors.supportsEffort("omp"))
+        assertEquals("Oh My Pi", Flavors.label("omp"))
         assertFalse(Flavors.supportsEffort("codex"))
         assertFalse(Flavors.supportsEffort(null))
         assertTrue(AgentFlavor.KNOWN.filter { it != AgentFlavor.Dsh }.all { Flavors.supportsModelChange(it.id) })

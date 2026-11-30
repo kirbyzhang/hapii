@@ -12,6 +12,7 @@
 import { z } from 'zod';
 import { PI_THINKING_LEVELS } from '@hapi/protocol';
 import type { PiModelSummary } from '@hapi/protocol/apiTypes';
+import { supportsOmpFastMode } from './ompFastMode';
 import type { PiContextUsage, PiExtensionUiRequest } from './types';
 
 // ============================================================================
@@ -289,14 +290,14 @@ const PiModelEntrySchema = z.object({
     contextWindow: asOptNum,
     reasoning: asOptBool,
     thinkingLevelMap: asOptThinkingLevelMap,
-}).passthrough().transform((m): PiModelSummary | null => {
+}).passthrough().transform((m): { summary: PiModelSummary; fastModeSupported: boolean } | null => {
     if (!m.id) return null;
     const entry: PiModelSummary = { provider: m.provider, modelId: m.id };
     if (m.name !== undefined) entry.name = m.name;
     if (m.contextWindow !== undefined) entry.contextWindow = m.contextWindow;
     if (m.reasoning !== undefined) entry.reasoning = m.reasoning;
     if (m.thinkingLevelMap !== undefined) entry.thinkingLevelMap = m.thinkingLevelMap;
-    return entry;
+    return { summary: entry, fastModeSupported: supportsOmpFastMode(m) };
 });
 
 const PiModelsResponseDataSchema = z.object({
@@ -371,7 +372,11 @@ export const PiStateDataSchema = z.object({
     thinkingLevel: z.string().optional(),
     steeringMode: z.enum(['all', 'one-at-a-time']).optional(),
     isStreaming: z.boolean().optional(),
+    fastModeEnabled: z.boolean().optional().catch(undefined),
+    fastModeActive: z.boolean().optional().catch(undefined),
 }).passthrough();
+
+export const OmpFastModeResultSchema = z.object({ enabled: z.boolean(), active: z.boolean() });
 
 // ============================================================================
 // Pi set_model response data
@@ -395,6 +400,7 @@ export const SetSessionConfigPayloadSchema = z.object({
         z.null(),
     ]).optional(),
     effort: z.unknown().optional(),
+    serviceTier: z.enum(['fast', 'standard']).optional(),
 }).passthrough();
 
 // ============================================================================
@@ -454,9 +460,11 @@ export function parsePiCommands(data: unknown) {
     return result.success ? result.data : []
 }
 
-export function parsePiModels(data: unknown) {
+export function parsePiModels(data: unknown, backend: 'pi' | 'omp' = 'pi'): PiModelSummary[] {
     const result = PiModelsResponseDataSchema.safeParse(data)
-    return result.success ? result.data : []
+    return result.success
+        ? result.data.map(({ summary, fastModeSupported }) => backend === 'omp' ? { ...summary, fastModeSupported } : summary)
+        : []
 }
 
 /**

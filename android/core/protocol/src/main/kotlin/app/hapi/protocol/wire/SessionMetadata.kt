@@ -45,6 +45,7 @@ data class SessionMetadata(
     val kimiSessionId: String? = null,
     val copilotSessionId: String? = null,
     val piSessionId: String? = null,
+    val ompSessionId: String? = null,
     val dshSessionId: String? = null,
     /**
      * Hub-owned "translate my messages to English" toggle; written only via

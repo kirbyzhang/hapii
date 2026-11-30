@@ -174,4 +174,30 @@ describe('SyncEngine model-list cache', () => {
         expect(second).toEqual(first)
         expect(rpcCalls.length).toBe(1)
     })
+
+    it('keeps machine Pi and Oh My Pi models separate and skips the legacy probe until OMP is available', async () => {
+        const { engine } = makeEngine()
+        const { rpcGateway } = engine as unknown as { rpcGateway: RpcGateway }
+        let ompAvailable = false
+        const modelRequests: string[] = []
+        rpcGateway.getAgentAvailability = async () => ({
+            agents: ompAvailable ? [{ agent: 'omp', available: true }] : [{ agent: 'pi', available: true }],
+        })
+        rpcGateway.listPiModelsForMachine = async (_machineId, flavor) => {
+            modelRequests.push(flavor ?? 'pi')
+            return { success: true, availableModels: [{ provider: 'test-provider', modelId: `${flavor}-model` }] }
+        }
+
+        const unavailable = await engine.listPiModelsForMachine('machine-1', 'omp')
+        expect(unavailable.success).toBe(false)
+        expect(modelRequests).toHaveLength(0)
+
+        ompAvailable = true
+        const pi = await engine.listPiModelsForMachine('machine-1', 'pi')
+        const omp = await engine.listPiModelsForMachine('machine-1', 'omp')
+        expect(pi.availableModels?.[0]?.modelId).toBe('pi-model')
+        expect(omp.availableModels?.[0]?.modelId).toBe('omp-model')
+        expect(await engine.listPiModelsForMachine('machine-1', 'omp')).toEqual(omp)
+        expect(modelRequests).toEqual(['pi', 'omp'])
+    })
 })

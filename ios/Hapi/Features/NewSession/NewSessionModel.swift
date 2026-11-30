@@ -407,7 +407,7 @@ final class NewSessionModel {
         switch form.agent {
         case .claude: return NewSessionCatalogs.claudeEfforts
         case .grok: return AgentModelCatalog.grokEffortOptions(response: loadedAgentModels, model: form.model)
-        case .pi: return AgentModelCatalog.piEffortOptions(response: loadedAgentModels, model: form.model)
+        case .pi, .omp: return AgentModelCatalog.piEffortOptions(response: loadedAgentModels, model: form.model)
         default: return nil
         }
     }
@@ -434,7 +434,7 @@ final class NewSessionModel {
 
     var permission: PermissionUI {
         let agent = form.agent
-        if agent == .pi || agent == .dsh {
+        if agent == .pi || agent == .omp || agent == .dsh {
             return .managed
         }
         if NewSessionLogic.usesNativePermissionSelect(agent) {

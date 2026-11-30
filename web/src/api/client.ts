@@ -2,6 +2,8 @@ import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
+import { localImportPath, localSessionsPath } from '@/lib/localSessionImport'
+import type { LocalSessionImportPayload, LocalSessionImportResponse, LocalSessionListResponse } from '@/lib/localSessionImport'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -542,6 +544,17 @@ export class ApiClient {
 
     async importPiSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null }): Promise<PiImportSessionsResponse> {
         return await this.request<PiImportSessionsResponse>('/api/pi/import-sessions', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async getOmpSessions(cwd?: string | null, machineId?: string | null): Promise<LocalSessionListResponse> {
+        return await this.request<LocalSessionListResponse>(localSessionsPath('omp', cwd, machineId))
+    }
+
+    async importOmpSessions(payload: LocalSessionImportPayload): Promise<LocalSessionImportResponse> {
+        return await this.request<LocalSessionImportResponse>(localImportPath('omp'), {
             method: 'POST',
             body: JSON.stringify(payload)
         })
@@ -1341,6 +1354,18 @@ export class ApiClient {
     async getMachinePiModels(machineId: string): Promise<PiModelsResponse> {
         return await this.request<PiModelsResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/pi-models`
+        )
+    }
+
+    async getMachineOmpModels(machineId: string): Promise<PiModelsResponse> {
+        return await this.request<PiModelsResponse>(
+            `/api/machines/${encodeURIComponent(machineId)}/omp-models`
+        )
+    }
+
+    async getSessionOmpModels(sessionId: string): Promise<PiModelsResponse> {
+        return await this.request<PiModelsResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/omp-models`
         )
     }
 

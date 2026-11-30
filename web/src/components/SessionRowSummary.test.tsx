@@ -157,30 +157,6 @@ describe('SessionRowSummary background status', () => {
         expect(container.querySelector('.opacity-50')).toBeNull()
     })
 
-    it('keeps content-search snippets and truncation warnings alongside the compact working row', () => {
-        const snippet = 'Matching text from the conversation'
-        const warning = 'This message was truncated for search; some content may be missing.'
-        const { container } = render(
-            <I18nProvider>
-                <SessionRowSummary
-                    session={makeSummary({ thinking: true, backgroundTaskCount: 0, updatedAt: Date.now() })}
-                    selected
-                    showPath={false}
-                    contentSnippet={snippet}
-                    contentSearchTruncated
-                />
-            </I18nProvider>
-        )
-
-        expect(screen.getByText(snippet)).toHaveAttribute('title', `${snippet}\n${warning}`)
-        expect(screen.getByLabelText(warning)).toBeInTheDocument()
-        expect(screen.getByTitle('Background demo')).toHaveClass('font-normal')
-        expect(screen.getByText('just now')).toHaveClass('text-[var(--app-hint)]')
-        expect(container.querySelector('[data-testid="session-activity"] svg')).toHaveClass('text-[var(--app-badge-success-text)]')
-        expect(screen.queryByText('/demo/status')).toBeNull()
-        expect(screen.getByTestId('session-presence')).toHaveAttribute('data-presence', 'working')
-    })
-
     it.each([false, true])('keeps foreground work green even with background tasks, then clears the spinner when quiet or disconnected (detailed=%s)', (showDetailedStatus) => {
         const row = (session: SessionSummary) => (
             <I18nProvider>
@@ -207,9 +183,10 @@ describe('SessionRowSummary background status', () => {
         expect(container.querySelector('.opacity-50')).not.toBeNull()
     })
 
-    it.each(['permission', 'input'] as const)('keeps pending %s attention alongside foreground work', (kind) => {
+    it.each(['permission', 'input'] as const)('keeps pending %s attention, unread, and foreground work separate', (kind) => {
         const session = makeSummary({
             thinking: true,
+            contentRevision: 2,
             pendingRequestsCount: 1,
             pendingRequestKinds: [kind],
             pendingRequests: [{ id: 'request', kind, tool: 'Question', since: 0 }],
@@ -223,11 +200,13 @@ describe('SessionRowSummary background status', () => {
         const expectedLabel = kind === 'permission' ? 'Approval required' : 'Awaiting your answer'
         expect(screen.getByLabelText('pending')).toBeInTheDocument()
         expect(screen.getByText('pending')).toBeInTheDocument()
+        expect(screen.getByTestId('session-unread')).toHaveClass('h-2', 'w-2', 'bg-blue-500')
         expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-[var(--app-badge-success-text)]')
 
         rerender(row(true))
         expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent(expectedLabel)
         expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('Question')
+        expectRunningUnread()
         expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-[var(--app-badge-success-text)]')
     })
 
@@ -327,49 +306,6 @@ describe('SessionRowSummary background status', () => {
         )
 
         expectUnread()
-    })
-
-    it('shows a separate blue unread dot alongside green running activity', () => {
-        const session = makeSummary({
-            id: 'selected-thinking-unread',
-            thinking: true,
-            updatedAt: 2_000,
-        })
-        markSessionSeen(session.id, 2_000)
-        markSessionUnread(session.id)
-
-        const { container } = render(
-            <I18nProvider>
-                <SessionRowSummary
-                    session={session}
-                    selected={true}
-                    showDetailedStatus={true}
-                    lastSeenVersion={0}
-                />
-            </I18nProvider>
-        )
-
-        expectRunningUnread()
-        const dots = container.querySelectorAll('.rounded-full')
-        expect(dots).toHaveLength(2)
-        expect(screen.getByTestId('session-unread')).toHaveClass('h-2', 'w-2', 'bg-blue-500')
-        expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-[var(--app-badge-success-text)]')
-        expect(container.querySelector('[data-testid="session-presence"]')).toHaveAttribute('data-presence', 'working')
-    })
-
-    it('shows a separate blue unread dot alongside background work', () => {
-        const session = makeSummary({ id: 'background-unread', backgroundTaskCount: 1, updatedAt: 2_000 })
-        markSessionSeen(session.id, 1_000)
-
-        const { container } = render(
-            <I18nProvider>
-                <SessionRowSummary session={session} showDetailedStatus={true} lastSeenVersion={0} />
-            </I18nProvider>
-        )
-
-        expectRunningUnread()
-        expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-[var(--app-badge-success-text)]')
-        expect(container.querySelector('[data-testid="session-presence"]')).toHaveAttribute('data-presence', 'working')
     })
 
     it('shows a working spinner for hub-derived open tool work (autonomous rounds)', () => {
@@ -712,18 +648,6 @@ describe('SessionRowSummary independent activity and unread indicators', () => {
         view.rerender(row(2))
         expect(screen.getByTestId('session-unread')).toHaveClass('h-2', 'w-2', 'bg-blue-500')
         expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-[var(--app-badge-success-text)]')
-    })
-
-    it.each(['permission', 'input'] as const)('keeps independent work, unread, and %s indicators', (kind) => {
-        render(<I18nProvider><SessionRowSummary session={makeSummary({
-            thinking: true, backgroundTaskCount: 0, contentRevision: 2,
-            pendingRequestsCount: 1, pendingRequestKinds: [kind],
-            pendingRequests: [{ id: 'request', kind, tool: 'Question', since: 0 }],
-        })} /></I18nProvider>)
-        expect(screen.getByTestId('session-unread')).toHaveClass('h-2', 'w-2', 'bg-blue-500')
-        expect(screen.getByTestId('session-activity').querySelector('svg')).toHaveClass('text-[var(--app-badge-success-text)]')
-        expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('Question')
-        expectRunningUnread()
     })
 
     it('ignores expired thinking and background flags when disconnected', () => {

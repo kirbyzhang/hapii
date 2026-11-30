@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { getFlavorLabel } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { PiModelSummary, PiModelsResponse } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
@@ -6,6 +7,7 @@ import { queryKeys } from '@/lib/query-keys'
 export function usePiModels(args: {
     api: ApiClient | null
     sessionId?: string | null
+    flavor?: 'pi' | 'omp'
     enabled?: boolean
 }): {
     availableModels: PiModelSummary[]
@@ -13,21 +15,23 @@ export function usePiModels(args: {
     isLoading: boolean
     error: string | null
 } {
-    const { api, sessionId } = args
+    const { api, sessionId, flavor = 'pi' } = args
     const enabled = Boolean(args.enabled && api && sessionId)
+    const label = getFlavorLabel(flavor)
+    const key = flavor === 'omp' ? queryKeys.sessionOmpModels : queryKeys.sessionPiModels
 
     const query = useQuery({
-        queryKey: sessionId
-            ? queryKeys.sessionPiModels(sessionId)
-            : ['session-pi-models', 'unknown'] as const,
+        queryKey: key(sessionId ?? 'unknown'),
         queryFn: async () => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (!sessionId) {
-                throw new Error('Pi models target unavailable')
+                throw new Error(`${label} models target unavailable`)
             }
-            return await api.callPiEndpoint<PiModelsResponse>(sessionId, 'models')
+            return flavor === 'omp'
+                ? await api.getSessionOmpModels(sessionId)
+                : await api.callPiEndpoint<PiModelsResponse>(sessionId, 'models')
         },
         enabled,
         staleTime: 60_000,
@@ -39,11 +43,11 @@ export function usePiModels(args: {
         currentModelId: query.data?.currentModelId ?? null,
         isLoading: query.isLoading,
         error: query.data?.success === false
-            ? (query.data.error ?? 'Failed to load Pi models')
+            ? (query.data.error ?? `Failed to load ${label} models`)
             : query.error instanceof Error
                 ? query.error.message
                 : query.error
-                    ? 'Failed to load Pi models'
+                    ? `Failed to load ${label} models`
                     : null,
     }
 }

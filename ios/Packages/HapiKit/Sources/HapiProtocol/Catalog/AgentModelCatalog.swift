@@ -19,7 +19,7 @@ public enum AgentModelCatalog {
     /// Nil for flavors without a discovered catalog (claude, codex, gemini).
     public static func scope(for flavor: AgentFlavor) -> Scope? {
         switch flavor {
-        case .agy, .cursor, .dsh, .pi: return .machine
+        case .agy, .cursor, .dsh, .pi, .omp: return .machine
         case .copilot, .grok, .kimi, .opencode: return .directory
         default: return nil
         }
@@ -29,13 +29,13 @@ public enum AgentModelCatalog {
 
     /// The value a picker stores for a row. Pi spawns as `provider/modelId`.
     public static func modelValue(_ model: AgentModelSummary, flavor: AgentFlavor) -> String {
-        flavor == .pi ? "\(model.provider ?? "unknown")/\(model.modelId)" : model.modelId
+        flavor.usesProviderQualifiedModels ? "\(model.provider ?? "unknown")/\(model.modelId)" : model.modelId
     }
 
     public static func modelLabel(_ model: AgentModelSummary, flavor: AgentFlavor) -> String {
         let name = model.name ?? model.modelId
         switch flavor {
-        case .kimi, .pi:
+        case .kimi, .pi, .omp:
             guard let provider = model.provider, !provider.isEmpty else { return name }
             return "\(provider) — \(name)"
         default:
@@ -155,14 +155,14 @@ public enum AgentModelCatalog {
         piSelectedModel: PiModelReference?
     ) -> String? {
         switch flavor {
-        case .pi:
+        case .pi, .omp:
             if let reference = piSelectedModel {
                 return "\(reference.provider)/\(reference.modelId)"
             }
             guard let id = sessionModel ?? response.currentModelId else { return nil }
-            return listedModels(response, flavor: .pi)
+            return listedModels(response, flavor: flavor)
                 .first { $0.modelId == id }
-                .map { modelValue($0, flavor: .pi) } ?? id
+                .map { modelValue($0, flavor: flavor) } ?? id
         case .cursor:
             let normalized = sessionModel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             return ["", "auto", "default", "default[]"].contains(normalized) ? "auto" : sessionModel
@@ -186,7 +186,7 @@ public enum AgentModelCatalog {
         }
         let options: [CatalogOption]
         switch flavor {
-        case .opencode, .agy, .pi:
+        case .opencode, .agy, .pi, .omp:
             options = rows
         case .dsh:
             options = rows.isEmpty ? [] : [CatalogOption(value: nil, label: "Default")] + rows

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -8,8 +8,48 @@ describe('local Pi sessions', () => {
     const originalSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR
 
     afterEach(() => {
+        vi.unstubAllEnvs()
         if (originalSessionDir === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
         else process.env.PI_CODING_AGENT_SESSION_DIR = originalSessionDir
+    })
+
+    it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('imports the active Oh My Pi profile independently of Pi and skips subagent records', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-omp-history-'))
+        try {
+            vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', undefined)
+            vi.stubEnv('PI_CODING_AGENT_DIR', join(root, 'pi-agent'))
+            vi.stubEnv('OMP_PROFILE', 'test.profile')
+            vi.stubEnv('XDG_DATA_HOME', root)
+            const omp = join(root, 'omp', 'profiles', 'test.profile', 'sessions', 'project')
+            mkdirSync(join(omp, 'parent'), { recursive: true })
+            const file = join(omp, 'parent.jsonl')
+            const header = (id: string) => JSON.stringify({ type: 'session', id, cwd: '/project' })
+            const userEntry = (id: string, parentId: string | null, content: string, activeLeafId?: string) => JSON.stringify({
+                type: 'message', id, parentId, activeLeafId, message: { role: 'user', content },
+            })
+            writeFileSync(file, [
+                JSON.stringify({ type: 'title', title: 'OMP title' }),
+                header('omp-id'),
+                userEntry('entry-1', null, 'Oh My Pi prompt'),
+                userEntry('old-leaf', 'entry-1', 'Abandoned branch'),
+                userEntry('active-leaf', 'entry-1', 'Current branch'),
+                userEntry('off-branch-tail', 'old-leaf', 'Outside current branch', 'active-leaf'),
+            ].join('\n'))
+            writeFileSync(join(omp, 'parent', 'subagent.jsonl'), header('subagent-id'))
+
+            const pi = join(root, 'pi-agent', 'sessions', 'project')
+            mkdirSync(pi, { recursive: true })
+            writeFileSync(join(pi, 'pi-session.jsonl'), `${header('omp-id')}\n`)
+
+            expect(listLocalPiSessionSummaries()).toEqual([expect.objectContaining({ id: 'omp-id', title: 'project' })])
+            expect(listLocalPiSessionSummaries(undefined, 'omp')).toEqual([expect.objectContaining({
+                id: 'omp-id', title: 'OMP title', lastUserMessage: 'Current branch', leafEntryId: 'active-leaf',
+            })])
+            const imported = listLocalPiSessionsWithMessagesByIds(new Set(['omp-id']), 'omp')[0]
+            expect(imported?.messages.map((message) => message.localId)).toEqual(['omp:omp-id:entry-1:user', 'omp:omp-id:active-leaf:user'])
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
     })
 
     it('keeps only the active leaf ancestry and converts Pi history blocks', () => {

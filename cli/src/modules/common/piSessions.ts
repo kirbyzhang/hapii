@@ -1,6 +1,7 @@
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import type { PiBackend } from '@/agent/agentLaunchCommand'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { INCLUSIVE_INPUT_TOKEN_USAGE_MARKER } from '@hapi/protocol/usage'
 import type {
@@ -60,23 +61,25 @@ function parseTimestamp(value: unknown, fallback: number): number {
     return fallback
 }
 
-function collectJsonlFiles(root: string, files: string[]): void {
+function collectJsonlFiles(root: string, files: string[], backend: PiBackend): void {
     let entries: import('node:fs').Dirent[]
     try {
         entries = readdirSync(root, { withFileTypes: true })
     } catch {
         return
     }
+    const transcripts = backend === 'omp' ? new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name)) : null
     for (const entry of entries) {
         const fullPath = join(root, entry.name)
-        if (entry.isDirectory()) collectJsonlFiles(fullPath, files)
+        // OMP stores subagent transcripts under the parent session's artifact directory.
+        if (entry.isDirectory() && !transcripts?.has(entry.name + '.jsonl')) collectJsonlFiles(fullPath, files, backend)
         else if (entry.isFile() && fullPath.toLowerCase().endsWith('.jsonl')) files.push(fullPath)
     }
 }
 
-function collectSortedPiSessionFiles(): PiSessionFileCandidate[] {
+function collectSortedPiSessionFiles(backend: PiBackend): PiSessionFileCandidate[] {
     const files: string[] = []
-    collectJsonlFiles(getPiSessionsRoot(), files)
+    collectJsonlFiles(getPiSessionsRoot(backend), files, backend)
     return files.flatMap((file, discoveryIndex) => {
         try {
             return [{ file, modifiedAt: statSync(file).mtimeMs, discoveryIndex }]
@@ -112,10 +115,25 @@ function readPiSessionHeader(filePath: string): PiSessionHeader | null {
     return null
 }
 
-export function getPiSessionsRoot(): string {
+export function getPiSessionsRoot(backend: PiBackend = 'pi'): string {
     const direct = process.env.PI_CODING_AGENT_SESSION_DIR?.trim()
     if (direct) return direct
     const agentHome = process.env.PI_CODING_AGENT_DIR?.trim()
+    if (backend === 'omp') {
+        const profile = (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim()
+        if (profile && (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) || profile.endsWith('.'))) {
+            throw new Error('Invalid Oh My Pi profile name')
+        }
+        const profilePath = profile && profile !== 'default' ? ['profiles', profile] : []
+        const defaultAgent = join(homedir(), process.env.PI_CONFIG_DIR || '.omp', ...profilePath, 'agent')
+        const agent = profilePath.length === 0 && agentHome ? resolve(agentHome) : defaultAgent
+        const dataHome = process.env.XDG_DATA_HOME
+        if (dataHome && agent === defaultAgent && (process.platform === 'linux' || process.platform === 'darwin')) {
+            const dataRoot = join(dataHome, 'omp', ...profilePath)
+            if (existsSync(dataRoot)) return join(dataRoot, 'sessions')
+        }
+        return join(agent, 'sessions')
+    }
     if (agentHome) return join(agentHome, 'sessions')
     return join(homedir(), '.pi', 'agent', 'sessions')
 }
@@ -161,8 +179,8 @@ function importedAgent(data: unknown): PiImportedMessageContent {
     }
 }
 
-function messageLocalId(sessionId: string, entryId: string, suffix: string): string {
-    return `pi:${sessionId}:${entryId}:${suffix}`
+function messageLocalId(sessionKey: string, entryId: string, suffix: string): string {
+    return `${sessionKey}:${entryId}:${suffix}`
 }
 
 function pushImportedMessage(
@@ -339,12 +357,12 @@ function convertVisibleMetadataRecord(
     return result
 }
 
-function parsePiLocalSession(filePath: string, knownModifiedAt?: number): ParsedPiSession | null {
+function parsePiLocalSession(filePath: string, knownModifiedAt: number, backend: PiBackend): ParsedPiSession | null {
     let content: string
     let modifiedAt: number
     try {
         content = readFileSync(filePath, 'utf-8')
-        modifiedAt = knownModifiedAt ?? statSync(filePath).mtimeMs
+        modifiedAt = knownModifiedAt
     } catch {
         return null
     }
@@ -363,6 +381,7 @@ function parsePiLocalSession(filePath: string, knownModifiedAt?: number): Parsed
     const header = records.find((record) => record.type === 'session')
     const sessionId = asString(header?.id)
     if (!sessionId) return null
+    const sessionKey = `${backend}:${sessionId}`
     const cwd = asString(header?.cwd)
 
     const nodes = new Map<string, JsonRecord>()
@@ -374,7 +393,13 @@ function parsePiLocalSession(filePath: string, knownModifiedAt?: number): Parsed
         nodes.set(id, record)
         orderedNodeIds.push(id)
     }
-    const leafEntryId = orderedNodeIds.at(-1) ?? null
+    const lastEntryId = orderedNodeIds.at(-1) ?? null
+    const activeLeafId = lastEntryId ? nodes.get(lastEntryId)?.activeLeafId : undefined
+    // Background entries can append to a different branch while OMP keeps
+    // using the active leaf recorded alongside that off-branch entry.
+    const leafEntryId = backend === 'omp' && (activeLeafId === null || (typeof activeLeafId === 'string' && nodes.has(activeLeafId)))
+        ? activeLeafId
+        : lastEntryId
     const activePath = new Set<string>()
     let cursor = leafEntryId
     while (cursor && !activePath.has(cursor)) {
@@ -382,7 +407,7 @@ function parsePiLocalSession(filePath: string, knownModifiedAt?: number): Parsed
         cursor = asString(nodes.get(cursor)?.parentId)
     }
 
-    let title: string | null = null
+    let title = asString(records.find(record => record.type === 'title')?.title) ?? asString(header?.title)
     let model: string | null = null
     let thinkingLevel: string | null = null
 
@@ -394,16 +419,17 @@ function parsePiLocalSession(filePath: string, knownModifiedAt?: number): Parsed
         const record = nodes.get(id)
         if (!record) continue
         if (record.type === 'session_info') title = asString(record.name) ?? title
-        if (record.type === 'model_change') model = asString(record.modelId) ?? model
+        if (record.type === 'title_change') title = asString(record.title) ?? title
+        if (record.type === 'model_change') model = asString(record.modelId) ?? asString(record.model) ?? model
         if (record.type === 'thinking_level_change') thinkingLevel = asString(record.thinkingLevel) ?? thinkingLevel
         const parentEntryId = asString(record.parentId)
         const nestedMessage = asRecord(record.message)
         const createdAt = parseTimestamp(nestedMessage?.timestamp ?? record.timestamp, modifiedAt)
         const converted = record.type === 'message'
-            ? convertMessageRecord(record, sessionId, id, parentEntryId, createdAt)
+            ? convertMessageRecord(record, sessionKey, id, parentEntryId, createdAt)
             : record.type === 'bashExecution'
-                ? convertBashRecord(record, sessionId, id, parentEntryId, createdAt)
-                : convertVisibleMetadataRecord(record, sessionId, id, parentEntryId, createdAt)
+                ? convertBashRecord(record, sessionKey, id, parentEntryId, createdAt)
+                : convertVisibleMetadataRecord(record, sessionKey, id, parentEntryId, createdAt)
         for (const message of converted) {
             if (message.content.role === 'user') {
                 const text = message.content.content.text
@@ -439,14 +465,14 @@ function parsePiLocalSession(filePath: string, knownModifiedAt?: number): Parsed
     }
 }
 
-export function listLocalPiSessionSummaries(limit = DEFAULT_PI_SESSION_SCAN_LIMIT): PiLocalSessionSummary[] {
+export function listLocalPiSessionSummaries(limit = DEFAULT_PI_SESSION_SCAN_LIMIT, backend: PiBackend = 'pi'): PiLocalSessionSummary[] {
     if (limit <= 0) return []
     const seenIds = new Set<string>()
     const summaries: PiLocalSessionSummary[] = []
-    for (const candidate of collectSortedPiSessionFiles()) {
+    for (const candidate of collectSortedPiSessionFiles(backend)) {
         const header = readPiSessionHeader(candidate.file)
         if (!header || seenIds.has(header.id)) continue
-        const parsed = parsePiLocalSession(candidate.file, candidate.modifiedAt)
+        const parsed = parsePiLocalSession(candidate.file, candidate.modifiedAt, backend)
         if (!parsed) continue
         seenIds.add(header.id)
         summaries.push(parsed.summary)
@@ -455,14 +481,14 @@ export function listLocalPiSessionSummaries(limit = DEFAULT_PI_SESSION_SCAN_LIMI
     return summaries
 }
 
-export function listLocalPiSessionsWithMessagesByIds(ids: Set<string>): PiLocalSessionWithMessages[] {
+export function listLocalPiSessionsWithMessagesByIds(ids: Set<string>, backend: PiBackend = 'pi'): PiLocalSessionWithMessages[] {
     if (ids.size === 0) return []
     const unresolved = new Set(ids)
     const sessions: PiLocalSessionWithMessages[] = []
-    for (const candidate of collectSortedPiSessionFiles()) {
+    for (const candidate of collectSortedPiSessionFiles(backend)) {
         const header = readPiSessionHeader(candidate.file)
         if (!header || !unresolved.has(header.id)) continue
-        const parsed = parsePiLocalSession(candidate.file, candidate.modifiedAt)
+        const parsed = parsePiLocalSession(candidate.file, candidate.modifiedAt, backend)
         if (!parsed) continue
         unresolved.delete(header.id)
         sessions.push({ ...parsed.summary, messages: parsed.messages, activeEntryIds: parsed.activeEntryIds })

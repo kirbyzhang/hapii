@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
     piDialogSelection: ['pi-native-1'] as string[],
     claudeDialogSelection: ['claude-native-1'] as string[],
     piModels: [] as PiModelSummary[],
+    ompModels: [] as PiModelSummary[],
     piModelsLoading: false,
     piModelsError: null as string | null,
     claudeModels: [] as ClaudeModelSummary[],
@@ -201,8 +202,8 @@ vi.mock('@/hooks/queries/useKimiModelsForCwd', () => ({
     })
 }))
 vi.mock('@/hooks/queries/usePiModelsForMachine', () => ({
-    usePiModelsForMachine: () => ({
-        availableModels: mocks.piModels,
+    usePiModelsForMachine: ({ flavor }: { flavor?: string }) => ({
+        availableModels: flavor === 'omp' ? mocks.ompModels : mocks.piModels,
         currentModelId: null,
         isLoading: mocks.piModelsLoading,
         error: mocks.piModelsError
@@ -407,6 +408,7 @@ describe('NewSession launch preferences', () => {
         mocks.opencodeVariantsEnabled = false
         mocks.piDialogSelection = ['pi-native-1']
         mocks.piModels = []
+        mocks.ompModels = []
         mocks.piModelsLoading = false
         mocks.piModelsError = null
         mocks.claudeModels = []
@@ -580,6 +582,51 @@ describe('NewSession launch preferences', () => {
         mocks.nextModelValue = 'gpt-5.6-sol'
         fireEvent.click(screen.getByTestId('model'))
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('standard'))
+    })
+
+    it.each(['auto', 'standard', 'fast'] as const)('starts Oh My Pi with Fast Mode choice %s', async (choice) => {
+        savePreferredAgent('omp')
+        mocks.availableAgents.push({ agent: 'omp', available: true })
+        mocks.ompModels = [
+            { provider: 'first', modelId: 'same-model', name: 'Supported model', fastModeSupported: true },
+            { provider: 'second', modelId: 'same-model', name: 'Unsupported model', fastModeSupported: false },
+        ]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'omp-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+
+        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('Supported model'))
+        expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).not.toBeInTheDocument()
+        mocks.nextModelValue = 'second/same-model'
+        fireEvent.click(screen.getByTestId('model'))
+        expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).not.toBeInTheDocument()
+
+        mocks.nextModelValue = 'first/same-model'
+        fireEvent.click(screen.getByTestId('model'))
+        const fastMode = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
+        expect(fastMode).toHaveValue('auto')
+        fireEvent.change(fastMode, { target: { value: choice } })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'omp', model: 'first/same-model', serviceTier: choice === 'auto' ? undefined : choice
+        })))
+    })
+
+    it.each(['fast', 'standard'] as const)('restores Oh My Pi tier %s after Browse with a warm model catalogue', async (ompServiceTier) => {
+        savePreferredAgent('omp')
+        mocks.availableAgents.push({ agent: 'omp', available: true })
+        mocks.ompModels = [{ provider: 'omp-provider', modelId: 'omp-model', fastModeSupported: true }]
+        saveNewSessionFormDraft({
+            agent: 'omp', model: 'omp-provider/omp-model', cursorSelectedBase: 'auto', machineId: 'machine-1',
+            effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'standard', ompServiceTier,
+            collaborationMode: 'default', copilotAgentMode: 'interactive', yoloMode: false,
+            nativePermissionMode: 'default', grokPermissionMode: 'default', sessionType: 'simple', worktreeName: '',
+        })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+
+        expect(await screen.findByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue(ompServiceTier)
     })
 
     it('preserves a remembered fast choice while the model catalog loads', async () => {
@@ -1412,6 +1459,54 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
+    it('uses the Oh My Pi model catalog and history when only Oh My Pi is available', async () => {
+        savePreferredAgent('pi')
+        mocks.availableAgents.splice(0, mocks.availableAgents.length, { agent: 'omp', available: true })
+        mocks.piModels = [{ provider: 'pi-provider', modelId: 'pi-model', name: 'Pi-only model' }]
+        mocks.ompModels = [{ provider: 'omp-provider', modelId: 'omp-model', name: 'Oh My Pi model', fastModeSupported: true }]
+        mocks.piDialogSelection = ['omp-native-1']
+        const ompApi = {
+            ...api,
+            getPiSessions: vi.fn(),
+            importPiSessions: vi.fn(),
+            getOmpSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'omp-native-1', title: 'Oh My Pi history', cwd: 'C:\\repo', file: 'history.jsonl', modifiedAt: 1 }]
+            }),
+            importOmpSessions: vi.fn().mockResolvedValue({
+                success: true,
+                results: [{ sessionId: 'omp-native-1', hapiSessionId: 'hapi-omp-1' }]
+            }),
+            reopenSession: vi.fn().mockResolvedValue({ sessionId: 'hapi-omp-1' })
+        } as unknown as ApiClient
+
+        renderWithQuery(
+            <NewSession api={ompApi} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+        )
+
+        await waitFor(() => expect(screen.getByRole('radio', { name: 'Oh My Pi' })).toBeChecked())
+        fireEvent.click(screen.getByRole('button', { name: 'newSession.moreAgents' }))
+        expect(screen.getByDisplayValue('pi')).toBeDisabled()
+        expect(screen.getByTestId('model-options')).toHaveTextContent('Oh My Pi model')
+        expect(screen.getByTestId('model-options')).not.toHaveTextContent('Pi-only model')
+        mocks.nextModelValue = 'omp-provider/omp-model'
+        fireEvent.click(screen.getByTestId('model'))
+        expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-pi-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-pi-history'))
+        expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-omp-1'))
+        expect(ompApi.getOmpSessions).toHaveBeenCalledWith('C:\\repo', 'machine-1')
+        expect(ompApi.importOmpSessions).toHaveBeenCalledWith({ sessionIds: ['omp-native-1'], cwd: 'C:\\repo', machineId: 'machine-1' })
+        expect(ompApi.getPiSessions).not.toHaveBeenCalled()
+        expect(ompApi.importPiSessions).not.toHaveBeenCalled()
+    })
+
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {
         savePreferredAgent('claude')
         savePreferredLaunchSettings('machine-1', 'claude', { model: 'sonnet', cursorSelectedBase: 'auto', effort: 'high', modelReasoningEffort: 'default' })
@@ -1844,12 +1939,19 @@ describe('NewSession launch preferences', () => {
         }))
     })
 
-    it('shows Pi machine models and thinking-level effort and forwards both on create', async () => {
-        savePreferredAgent('pi')
-        mocks.piModels = [
+    it.each(['pi', 'omp'] as const)('shows %s machine models and forwards the selected model and effort on create', async (agent) => {
+        savePreferredAgent(agent)
+        savePreferredLaunchSettings('machine-1', agent, { model: 'auto', cursorSelectedBase: 'auto', effort: 'high', modelReasoningEffort: 'default' })
+        const models = [
             { provider: 'openai-codex', modelId: 'gpt-5.6-sol', name: 'GPT-5.6 Sol' },
             { provider: 'opencode-go', modelId: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
         ]
+        if (agent === 'omp') {
+            mocks.availableAgents.push({ agent, available: true })
+            mocks.ompModels = models
+        } else {
+            mocks.piModels = models
+        }
 
         renderWithQuery(
             <NewSession
@@ -1868,7 +1970,7 @@ describe('NewSession launch preferences', () => {
             expect(screen.getByTestId('model-options')).toHaveTextContent('DeepSeek V4 Pro')
         })
 
-        // Select the second provider's model and a thinking level.
+        // Select the second provider's model while keeping the saved effort.
         act(() => {
             mocks.spawnSession.mockImplementation(async () => ({ type: 'success', sessionId: 'session-1' }))
         })
@@ -1878,8 +1980,9 @@ describe('NewSession launch preferences', () => {
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            agent: 'pi',
+            agent,
             model: 'opencode-go/deepseek-v4-pro',
+            effort: 'high',
         }))
     })
 

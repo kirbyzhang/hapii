@@ -9,6 +9,7 @@ import { parsePiModels, parsePiCommands, parsePiContextUsage, PiAgentEndEventSch
 import type { PiContextUsage, PiResponseEvent, PiRpcCommand, PiThinkingLevel, PiTurnEndEvent } from './types';
 import type { PiSession } from './session';
 import type { PiConversationHistory } from './conversationHistory';
+import { supportsOmpFastMode } from './ompFastMode';
 
 // --- Response parsers: re-exported from schemas.ts ---
 export { parsePiModels, parsePiCommands, parsePiContextUsage } from './schemas';
@@ -108,21 +109,14 @@ function persistSelectedPiModel(session: PiSession): void {
     if (!modelId || !provider) return;
     session.updateMetadata((meta) => ({
         ...meta,
-        piSelectedModel: { provider, modelId },
+        [session.backend === 'omp' ? 'ompSelectedModel' : 'piSelectedModel']: { provider, modelId },
     }));
 }
 
 // --- Response handler ---
 
 function applyGetState(
-    data: {
-        model?: { id?: string; modelId?: string; provider?: string };
-        sessionId?: string;
-        sessionName?: string;
-        thinkingLevel?: string;
-        steeringMode?: 'all' | 'one-at-a-time';
-        isStreaming?: boolean;
-    },
+    data: import('zod').infer<typeof PiStateDataSchema>,
     session: PiSession,
     syncNativeTitle: (title: unknown) => void,
     applyStreamingState = true,
@@ -152,7 +146,7 @@ function applyGetState(
     }
 
     if (data.sessionId) {
-        session.updateMetadata((meta) => ({ ...meta, piSessionId: data.sessionId }));
+        session.updateMetadata((meta) => ({ ...meta, [session.backend === 'omp' ? 'ompSessionId' : 'piSessionId']: data.sessionId }));
         logger.debug(`[pi] Session ID persisted to metadata: ${data.sessionId}`);
     }
 
@@ -165,6 +159,10 @@ function applyGetState(
 
     if (data.steeringMode) {
         session.currentSteeringMode = data.steeringMode;
+    }
+
+    if (session.backend === 'omp' && data.fastModeEnabled !== undefined && data.fastModeActive !== undefined) {
+        session.updateOmpFastMode(data.fastModeEnabled, data.fastModeActive, supportsOmpFastMode(data.model));
     }
 
     if (data.isStreaming !== undefined && applyStreamingState) {
@@ -198,7 +196,7 @@ function handleResponse(
         // error event to the user on every completed turn. compact/set_model
         // are owned by the awaited slash-command/config handlers, which report
         // their own formatted failure message.
-        if (!['get_session_stats', 'steer', 'compact', 'set_model'].includes(command)) {
+        if (!['get_session_stats', 'steer', 'compact', 'set_model', 'set_fast_mode'].includes(command)) {
             session.sendSessionEvent({ type: 'message', message: error });
         }
         if (command === 'prompt' && pendingLocalIds.length > 0) {
@@ -217,7 +215,7 @@ function handleResponse(
         }
         // A failed model discovery must not strand a startup effort that waits
         // on the startup-model gate (see runPi startup effort).
-        if (command === 'get_available_models') {
+        if (command === 'get_available_models' && session.beginStartupModelSelection()) {
             session.resolveStartupModelSettled?.();
         }
         return {};
@@ -280,6 +278,7 @@ function handleResponse(
                 }
                 persistSelectedPiModel(session);
                 logger.debug(`[pi] Model changed to: ${modelId ?? session.currentModel}`);
+                if (session.backend === 'omp') transport?.send({ type: 'get_state' });
             }
             // set_model is awaited by SetSessionConfig (Fix #9); without this
             // the awaited RPC would time out and /sessions/:id/model return 409.
@@ -295,13 +294,14 @@ function handleResponse(
             break;
         }
         case 'get_available_models': {
-            const models = parsePiModels(response.data);
+            const models = parsePiModels(response.data, session.backend);
+            const selectStartupModel = session.beginStartupModelSelection();
             if (models.length > 0) {
                 session.cachedPiModels = models;
                 logger.debug(`[pi] Available models: ${models.map((m) => m.modelId).join(', ')}`);
                 session.updateMetadata((meta) => ({
                     ...meta,
-                    piAvailableModels: models,
+                    [session.backend === 'omp' ? 'ompAvailableModels' : 'piAvailableModels']: models,
                 }));
 
                 // Apply the requested startup model only after confirming it exists
@@ -310,9 +310,15 @@ function handleResponse(
                 // persist a model Pi rejected or never had. Fire-and-forget the
                 // await so resolving the get_available_models RPC itself is not
                 // blocked (it may be awaited by ListPiModels).
-                if (session.initialModel && transport) {
-                    const match = models.find((m) => m.modelId === session.initialModel)
-                        ?? models.find((m) => `${m.provider}/${m.modelId}` === session.initialModel);
+                if (selectStartupModel && transport) {
+                    const qualified = models.find((m) => `${m.provider}/${m.modelId}` === session.initialModel);
+                    const bare = models.find((m) => m.modelId === session.initialModel);
+                    // Imported OMP history can carry a bare model ID. Prefer
+                    // the provider that OMP restored from the native session.
+                    const restored = session.backend === 'omp' && session.expectedNativeSessionId
+                        ? models.find((m) => m.provider === session.currentProvider && m.modelId === session.initialModel)
+                        : undefined;
+                    const match = session.backend === 'omp' ? qualified ?? restored ?? bare : bare ?? qualified;
                     if (match) {
                         void (async () => {
                             try {
@@ -346,10 +352,10 @@ function handleResponse(
                         logger.debug(`[pi] Startup model not found in available models: ${session.initialModel}`);
                         session.resolveStartupModelSettled?.();
                     }
-                } else {
+                } else if (selectStartupModel) {
                     session.resolveStartupModelSettled?.();
                 }
-            } else {
+            } else if (selectStartupModel) {
                 // Empty discovery — settle the startup-model gate so a waiting
                 // startup effort does not strand (nothing to match against).
                 session.resolveStartupModelSettled?.();
@@ -359,8 +365,8 @@ function handleResponse(
         }
         case 'get_commands': {
             const commands = parsePiCommands(response.data);
+            session.cachedPiCommands = commands;
             if (commands.length > 0) {
-                session.cachedPiCommands = commands;
                 logger.debug(`[pi] Available commands: ${commands.map((c) => c.name).join(', ')}`);
             }
             resolvePendingRpc(resolver, response);
@@ -437,6 +443,7 @@ export type PiTransportEventController = {
 };
 
 type PiTransportEventOptions = {
+    waitForPromptResult?: boolean;
     onStartupFailure?: (error: Error) => void;
     onReady?: () => void;
     /** Observes each Pi agent_start/turn_start without releasing the prompt queue. */
@@ -445,6 +452,7 @@ type PiTransportEventOptions = {
     onPromptRejected?: (localId?: string) => void;
     /** Return false to keep this prompt generation open for a late lifecycle. */
     onPromptLifecycleMissing?: (localId?: string) => void | boolean;
+    relayOmpFastCommandOutput?: () => boolean;
     conversationHistory?: PiConversationHistory;
 };
 
@@ -645,40 +653,31 @@ export function wireTransportEvents(
         }, PI_LEGACY_SETTLE_GRACE_MS);
         legacySettleTimer.unref?.();
     };
-    const schedulePromptLifecycleFallback = (): void => {
+    const finishCommandOnlyPrompt = async (): Promise<void> => {
         const generation = lifecycleGeneration;
+        const stillCommandOnly = () => generation === lifecycleGeneration && !deliveredSettlement && !agentLifecycleSeen;
+        if (!stillCommandOnly()) return;
+        // Establish the append-log association before retiring the pending localId.
+        try {
+            await options.conversationHistory?.syncEntries();
+        } catch (error) {
+            if (!stillCommandOnly()) return;
+            const detail = error instanceof Error ? error.message : String(error);
+            options.onStartupFailure?.(new Error(`Pi command-only history sync failed: ${detail}`));
+            return;
+        }
+        if (!stillCommandOnly()) return;
+        const handled = options.onPromptLifecycleMissing?.(pendingLocalIds[0]);
+        // The callback can synchronously start the next prompt generation.
+        if (handled === false || generation !== lifecycleGeneration) return;
+        deliveredSettlement = true;
+        session.updateThinkingState(false);
+    };
+    const schedulePromptLifecycleFallback = (): void => {
         clearPromptLifecycleFallback();
         promptLifecycleTimer = setTimeout(() => {
             promptLifecycleTimer = null;
-            void (async () => {
-                if (generation !== lifecycleGeneration || deliveredSettlement || agentLifecycleSeen) return;
-                // Some Pi integrations omit entry_appended even for successful
-                // command-only prompts. Read the append log before runPi retires
-                // the pending localId, otherwise the next user entry can inherit
-                // this prompt's native history association.
-                if (options.conversationHistory) {
-                    try {
-                        await options.conversationHistory.syncEntries();
-                    } catch (error) {
-                        if (generation !== lifecycleGeneration || deliveredSettlement || agentLifecycleSeen) return;
-                        const detail = error instanceof Error ? error.message : String(error);
-                        // Continuing would discard the only FIFO association for
-                        // an unread native user entry. Fail the wrapper closed
-                        // instead of allowing all later fork/rewind points to
-                        // shift onto the wrong HAPI messages.
-                        options.onStartupFailure?.(new Error(`Pi command-only history sync failed: ${detail}`));
-                        return;
-                    }
-                }
-                if (generation !== lifecycleGeneration || deliveredSettlement || agentLifecycleSeen) return;
-                const handled = options.onPromptLifecycleMissing?.(pendingLocalIds[0]);
-                // The callback may synchronously pump the next queued prompt,
-                // whose beginPromptLifecycle() advances the generation and
-                // resets state. Never stamp the old timer's settlement onto it.
-                if (handled === false || generation !== lifecycleGeneration) return;
-                deliveredSettlement = true;
-                session.updateThinkingState(false);
-            })();
+            void finishCommandOnlyPrompt();
         }, PI_PROMPT_LIFECYCLE_GRACE_MS);
         promptLifecycleTimer.unref?.();
     };
@@ -706,9 +705,21 @@ export function wireTransportEvents(
         if (event.type === 'response') {
             const parsed = PiResponseEventSchema.safeParse(event);
             if (parsed.success) {
+                if (options.waitForPromptResult && parsed.data.command === 'get_state' && !session.isNativeReady) {
+                    const state = parsed.data.data;
+                    if (!parsed.data.success) {
+                        options.onStartupFailure?.(new Error(`Oh My Pi get_state failed: ${parsed.data.error ?? 'unknown error'}`));
+                        return;
+                    }
+                    // Older OMP releases omit both isSettled and session_settled.
+                    if (!state || typeof state !== 'object' || !('isSettled' in state) || typeof state.isSettled !== 'boolean') {
+                        options.onStartupFailure?.(new Error('Oh My Pi does not report session settlement. Upgrade omp to v19.2.1 or later.'));
+                        return;
+                    }
+                }
                 const isCurrentPrompt = parsed.data.command === 'prompt'
                     && !deliveredSettlement
-                    && !activePromptResponseAccepted
+                    && (!activePromptResponseAccepted || (options.waitForPromptResult && !parsed.data.success))
                     && (activePromptId === null ? !promptLifecycleAborted : parsed.data.id === activePromptId);
                 if (parsed.data.command === 'prompt' && !isCurrentPrompt) {
                     logger.debug(`[pi] Ignoring stale prompt response id=${parsed.data.id ?? 'missing'}`);
@@ -746,11 +757,15 @@ export function wireTransportEvents(
                 }
                 if (isCurrentPrompt && parsed.data.success) {
                     activePromptResponseAccepted = true;
-                    if (activeAgentSettledSeen) {
+                    const data = parsed.data.data;
+                    if (options.waitForPromptResult && data && typeof data === 'object'
+                        && 'agentInvoked' in data && data.agentInvoked === false) {
+                        void finishCommandOnlyPrompt();
+                    } else if (activeAgentSettledSeen) {
                         deliverSettlement();
                     } else if (agentLifecycleSeen) {
                         scheduleLegacySettleFallback();
-                    } else {
+                    } else if (!options.waitForPromptResult) {
                         schedulePromptLifecycleFallback();
                     }
                 }
@@ -760,11 +775,38 @@ export function wireTransportEvents(
             return;
         }
 
+        if (event.type === 'prompt_result' && options.waitForPromptResult) {
+            const result = event as { id?: unknown; agentInvoked?: unknown; sessionSettled?: unknown };
+            if (activePromptId !== null && result.id === activePromptId && activePromptResponseAccepted
+                && (result.agentInvoked === false || result.sessionSettled === true)) {
+                void finishCommandOnlyPrompt();
+            }
+            return;
+        }
+
+        if (session.backend === 'omp' && event.type === 'config_update') {
+            transport.send({ type: 'get_state' });
+            return;
+        }
+
+        if (event.type === 'command_output' && options.relayOmpFastCommandOutput?.()) {
+            const output = (event as { text?: unknown }).text;
+            if (typeof output === 'string' && output.trim()) {
+                session.sendSessionEvent({ type: 'message', message: output.trim().slice(0, 4096) });
+            }
+            return;
+        }
+
         if (event.type === 'entry_appended') {
             options.conversationHistory?.observeEntry((event as { entry?: unknown }).entry);
         }
 
         if (event.type === 'extension_ui_request') {
+            const native = event as { method?: unknown; targetId?: unknown };
+            if (native.method === 'cancel' && typeof native.targetId === 'string') {
+                extensionUi.dismissNativeRequest(native.targetId);
+                return;
+            }
             const parsed = PiExtensionUiRequestSchema.safeParse(event);
             if (parsed.success) {
                 extensionUi.handle(parsed.data);

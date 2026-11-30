@@ -99,7 +99,7 @@ object PermissionModes {
         "dsh" -> emptyList()
         "agy" -> AGY
         "cursor" -> CURSOR
-        "pi" -> emptyList()
+        "pi", "omp" -> emptyList()
         else -> CLAUDE
     }
 

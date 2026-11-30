@@ -5,6 +5,8 @@ import type { AgentFlavor } from '@hapi/protocol'
 
 type LaunchEnvironment = Record<string, string | undefined>
 
+export type PiBackend = 'pi' | 'omp'
+
 const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     agy: 'agy',
     claude: 'claude',
@@ -17,6 +19,7 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     kimi: 'kimi',
     opencode: 'opencode',
     pi: 'pi',
+    omp: 'omp',
 }
 
 /** Command source shared by availability preflight and agent launchers. */

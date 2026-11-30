@@ -38,8 +38,9 @@ vi.mock('./piMessageAccumulator', () => {
     };
 });
 
-function createMockSession(model?: string): PiSession {
+function createMockSession(model?: string, backend?: 'pi' | 'omp'): PiSession {
     return new PiSession({
+        backend,
         api: {} as any,
         client: {
             keepAlive: vi.fn(),
@@ -63,6 +64,17 @@ function createMockSession(model?: string): PiSession {
 // --- parsePiModels ---
 
 describe('parsePiModels', () => {
+    it('publishes Oh My Pi Fast Mode evidence without changing the Pi catalog', () => {
+        const data = { models: [
+            { id: 'priority', provider: 'openai-codex', api: 'openai-codex-responses', serviceTiers: ['priority'] },
+            { id: 'standard', provider: 'openai-codex', api: 'openai-codex-responses', serviceTiers: ['default'] },
+            { id: 'unclassified', provider: 'local', api: 'openai-completions' },
+            { id: 'fireworks', provider: 'fireworks', api: 'openai-completions', identity: { class: 'openai' } },
+            { id: 'router', provider: 'openrouter', identity: { class: 'gemini' } },
+        ] };
+        expect(parsePiModels(data).every(model => model.fastModeSupported === undefined)).toBe(true);
+        expect(parsePiModels(data, 'omp').map(model => model.fastModeSupported)).toEqual([true, false, false, false, true]);
+    });
     it('returns empty for non-array input', () => {
         expect(parsePiModels(null)).toEqual([]);
         expect(parsePiModels({})).toEqual([]);
@@ -797,6 +809,26 @@ describe('wireTransportEvents', () => {
         expect(transport.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'set_model' }))
     })
 
+    it('keeps the native Oh My Pi provider on resume when an imported model ID is ambiguous', async () => {
+        session = createMockSession('same-model', 'omp');
+        session.expectedNativeSessionId = 'native-id';
+        const transport = createMockTransport();
+        wireTransportEvents(transport, session, [], { waitForPromptResult: true });
+
+        emitEvent({ type: 'response', command: 'get_state', success: true, data: {
+            isSettled: true, sessionId: 'native-id', model: { id: 'same-model', provider: 'native-provider' },
+        } });
+        emitEvent({ type: 'response', command: 'get_available_models', success: true, data: {
+            models: [{ id: 'same-model', provider: 'another-provider' }, { id: 'same-model', provider: 'native-provider' }],
+        } });
+        await vi.waitFor(() => expect(transport.send).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'set_model', provider: 'native-provider', modelId: 'same-model',
+        })));
+        const rpc = vi.mocked(transport.send).mock.calls.find(([command]) => command.type === 'set_model')?.[0];
+        emitEvent({ type: 'response', command: 'set_model', success: true, id: (rpc as { id: string }).id });
+        await session.startupModelSettled;
+    });
+
     it('settles the startup-model gate when model discovery fails', async () => {
         session = createMockSession('startup-model');
         const transport = createMockTransport();
@@ -1167,7 +1199,7 @@ describe('Pi prompt-settlement boundaries', () => {
 
 
 describe('Pi settlement compatibility fallbacks', () => {
-    function setup() {
+    function setup(waitForPromptResult = false) {
         let listener: ((event: Record<string, unknown>) => void) | null = null;
         const transport = {
             onEvent: vi.fn((handler: (event: Record<string, unknown>) => void) => { listener = handler; }),
@@ -1177,7 +1209,7 @@ describe('Pi settlement compatibility fallbacks', () => {
         const onAgentSettled = vi.fn();
         const onPromptLifecycleMissing = vi.fn();
         const onPromptRejected = vi.fn();
-        const controller = wireTransportEvents(transport, stateSession, [], { onAgentSettled, onPromptLifecycleMissing, onPromptRejected });
+        const controller = wireTransportEvents(transport, stateSession, [], { waitForPromptResult, onAgentSettled, onPromptLifecycleMissing, onPromptRejected });
         return { emit: (event: Record<string, unknown>) => listener?.(event), stateSession, onAgentSettled, onPromptLifecycleMissing, onPromptRejected, controller, transport };
     }
 
@@ -1211,6 +1243,34 @@ describe('Pi settlement compatibility fallbacks', () => {
         normal.emit({ type: 'agent_start' });
         await vi.advanceTimersByTimeAsync(1_000);
         expect(normal.onPromptLifecycleMissing).not.toHaveBeenCalled();
+    });
+
+    it('waits for the matching Oh My Pi slash command result past the Pi grace period', async () => {
+        vi.useFakeTimers();
+        const h = setup(true);
+        h.controller.beginPromptLifecycle('command-a');
+        h.emit({ type: 'response', id: 'command-a', command: 'prompt', success: true });
+        h.emit({ type: 'prompt_result', id: 'older', agentInvoked: false });
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(h.onPromptLifecycleMissing).not.toHaveBeenCalled();
+
+        h.emit({ type: 'prompt_result', id: 'command-a', agentInvoked: false });
+        await Promise.resolve();
+        expect(h.onPromptLifecycleMissing).toHaveBeenCalledTimes(1);
+
+        h.controller.beginPromptLifecycle('command-b');
+        h.emit({ type: 'response', id: 'command-b', command: 'prompt', success: true, data: { agentInvoked: false } });
+        await Promise.resolve();
+        expect(h.onPromptLifecycleMissing).toHaveBeenCalledTimes(2);
+    });
+
+    it('accepts an Oh My Pi prompt failure reported after admission', () => {
+        const h = setup(true);
+        h.controller.beginPromptLifecycle('command-a');
+        h.emit({ type: 'response', id: 'command-a', command: 'prompt', success: true });
+        h.emit({ type: 'response', id: 'command-a', command: 'prompt', success: false, error: 'Handler failed' });
+        expect(h.onPromptRejected).toHaveBeenCalledTimes(1);
+        expect(h.onPromptLifecycleMissing).not.toHaveBeenCalled();
     });
 
     it('syncs conversation history before reporting a missing prompt lifecycle', async () => {

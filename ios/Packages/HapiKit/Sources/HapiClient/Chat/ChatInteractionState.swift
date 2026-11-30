@@ -367,7 +367,7 @@ public func buildSessionConfigState(
                 flavor: agent,
                 response: response,
                 sessionModel: detail?.model,
-                piSelectedModel: detail?.metadata?.piSelectedModel
+                piSelectedModel: agent == .omp ? detail?.metadata?.ompSelectedModel : detail?.metadata?.piSelectedModel
             )
             modelOptions = AgentModelCatalog.sessionModelOptions(
                 flavor: agent,
@@ -388,7 +388,7 @@ public func buildSessionConfigState(
                     currentValue: effort
                 )
             }
-        case .pi:
+        case .pi, .omp:
             effort = detail?.effort
             if case .loaded(let response) = agentModels {
                 effortOptions = AgentModelCatalog.piSessionEffortOptions(response: response, currentModel: model)

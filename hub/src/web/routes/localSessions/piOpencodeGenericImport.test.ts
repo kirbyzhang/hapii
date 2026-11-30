@@ -4,7 +4,7 @@ import type { LocalTranscript, LocalTranscriptSummary } from '@hapi/protocol/loc
 import type { Machine, SyncEngine } from '../../../sync/syncEngine'
 import type { WebAppEnv } from '../../middleware/auth'
 import { Store } from '../../../store'
-import { OPENCODE_LOCAL_SESSION_SOURCE, PI_LOCAL_SESSION_SOURCE } from './sources'
+import { OMP_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, PI_LOCAL_SESSION_SOURCE } from './sources'
 import { createLocalSessionRoutes } from './createLocalSessionRoutes'
 import { importPiSession } from '../piSessions'
 
@@ -124,7 +124,7 @@ function harness(overrides: {
     app.route('/api', createLocalSessionRoutes({
         store,
         getSyncEngine: () => engine,
-        sources: [PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE]
+        sources: [PI_LOCAL_SESSION_SOURCE, OMP_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE]
     }))
     return { store, engine, app, calls, appliedConfigs }
 }
@@ -149,6 +149,43 @@ describe('generic Pi import route', () => {
     const stores: Store[] = []
     afterEach(() => {
         for (const store of stores.splice(0)) store.close()
+    })
+
+    it('imports Oh My Pi as its own flavor even when a Pi transcript has the same native ID', async () => {
+        const pi = piTranscript()
+        const omp: LocalTranscript = {
+            ...pi,
+            flavor: 'omp',
+            title: 'OMP history',
+            messages: pi.messages.map((message) => ({ ...message, id: message.id.replace(/^pi:/, 'omp:') }))
+        }
+        const { app, calls, store } = harness({ transcripts: [pi, omp] })
+        stores.push(store)
+        const importSession = async (flavor: 'pi' | 'omp') => {
+            const response = await app.request(`/api/${flavor}/import-sessions`, {
+                method: 'POST',
+                body: JSON.stringify({ sessionIds: [pi.id] })
+            })
+            expect(response.status).toBe(200)
+            const body = await response.json() as { success: boolean; results: Array<{ hapiSessionId?: string }> }
+            expect(body.success).toBe(true)
+            return body.results[0]!.hapiSessionId!
+        }
+
+        const piId = await importSession('pi')
+        const ompId = await importSession('omp')
+        expect(piId).not.toBe(ompId)
+        expect(store.sessions.getSession(ompId)?.metadata).toMatchObject({
+            flavor: 'omp',
+            ompSessionId: pi.id,
+            ompHistoryLeafEntryId: 'entry-1'
+        })
+        expect(store.messages.getFirstMessages(ompId, 10)).toMatchObject([{ localId: 'omp:native-1:entry-1:user' }])
+        expect(calls[1]?.payload).toMatchObject({ flavor: 'omp' })
+
+        const list = await app.request('/api/omp/sessions')
+        expect(list.status).toBe(200)
+        expect(await list.json()).toMatchObject({ success: true, sessions: [{ id: pi.id, hapiSessionId: ompId, title: 'OMP history' }] })
     })
 
     it('keeps fork/rewind locators of HAPI turns when the session is re-imported', async () => {

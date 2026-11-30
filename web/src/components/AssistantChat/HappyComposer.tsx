@@ -349,6 +349,7 @@ export function HappyComposer(props: {
     onEffortChange?: (effort: string | null) => void
     /** Codex Fast mode (service tier): current value ('fast' or null/standard). */
     serviceTier?: string | null
+    fastModeActive?: boolean
     /** When provided, a Fast-mode toggle renders (Codex GPT-5.5 / GPT-5.4 only). */
     onServiceTierChange?: (serviceTier: string | null) => void
     onSwitchToRemote?: () => void
@@ -465,6 +466,7 @@ export function HappyComposer(props: {
         onModelReasoningEffortChange,
         onEffortChange,
         serviceTier: rawServiceTier,
+        fastModeActive,
         onServiceTierChange,
         onSwitchToRemote,
         onTerminal,
@@ -495,6 +497,7 @@ export function HappyComposer(props: {
     const effort = rawEffort ?? null
     const serviceTier = rawServiceTier ?? null
     const displayedServiceTier = getDisplayedCodexServiceTier(serviceTier)
+    const isPiRpc = agentFlavor === 'pi' || agentFlavor === 'omp'
 
     const api = useAui()
     const { composerEnterBehavior } = useComposerEnterBehavior()
@@ -1132,7 +1135,7 @@ export function HappyComposer(props: {
         }
     }, [selectedPiModel, effort, onEffortChange])
     const claudeEffortOptions = useMemo(
-        () => agentFlavor === 'pi'
+        () => isPiRpc
             ? getPiThinkingLevelOptions(effort, selectedPiModel?.thinkingLevelMap)
             : (agentFlavor === 'grok' || agentFlavor === 'agy' || agentFlavor === 'kimi' || agentFlavor === 'copilot') && availableEffortOptions && availableEffortOptions.length > 0
                 ? [
@@ -1143,7 +1146,7 @@ export function HappyComposer(props: {
                     }))
                 ]
             : getClaudeComposerEffortOptions(effort, availableEffortOptions?.map((option) => option.value)),
-        [agentFlavor, effort, selectedPiModel, availableEffortOptions]
+        [agentFlavor, effort, isPiRpc, selectedPiModel, availableEffortOptions]
     )
     const permissionModes = useMemo(
         () => permissionModeOptions.map((option) => option.mode),
@@ -1507,7 +1510,7 @@ export function HappyComposer(props: {
             // would lose the provider and can pick the wrong cached match or clear
             // the model. Pi model changes go through the settings sheet's
             // provider-qualified picker (piModelGroups) only.
-            if (agentFlavor === 'pi') return
+            if (isPiRpc) return
             if (e.key === 'm' && (e.metaKey || e.ctrlKey) && onModelChange && supportsModelChange(agentFlavor)) {
                 e.preventDefault()
                 onModelChange(getNextModelForFlavor(agentFlavor, model, availableModelOptions))
@@ -1517,7 +1520,7 @@ export function HappyComposer(props: {
 
         window.addEventListener('keydown', handleGlobalKeyDown)
         return () => window.removeEventListener('keydown', handleGlobalKeyDown)
-    }, [model, onModelChange, haptic, agentFlavor, availableModelOptions])
+    }, [model, onModelChange, haptic, agentFlavor, isPiRpc, availableModelOptions])
 
     const handleChange = useCallback((e: ReactChangeEvent<HTMLTextAreaElement>) => {
         const selection = {
@@ -1721,7 +1724,7 @@ export function HappyComposer(props: {
     const showCollaborationSettings = Boolean(onCollaborationModeChange && collaborationModeOptions.length > 0)
     const showCopilotAgentModeSettings = Boolean(onCopilotAgentModeChange && copilotAgentModeOptions.length > 0)
     const showPermissionSettings = Boolean(onPermissionModeChange && permissionModeOptions.length > 0)
-    const showModelSettings = agentFlavor === 'pi'
+    const showModelSettings = isPiRpc
         // Pi models only come from the dynamic piModels catalog; never fall
         // back to the generic synthesized modelOptions rows (they would post a
         // bare model id the Pi runner cannot resolve to a provider).
@@ -1739,7 +1742,7 @@ export function HappyComposer(props: {
     // For Pi: hide effort while the selected model is unresolved (catalog
     // still loading/failed) or explicitly has reasoning: false — the generic
     // fallback levels would mutate a set_thinking_level the model may reject.
-    const piEffortUnavailable = agentFlavor === 'pi'
+    const piEffortUnavailable = isPiRpc
         && (!selectedPiModel || selectedPiModel.reasoning === false)
     const showEffortSettings = Boolean(onEffortChange && supportsEffort(agentFlavor) && !piEffortUnavailable
         && (agentFlavor !== 'agy' || availableEffortOptions?.length))
@@ -1805,7 +1808,7 @@ export function HappyComposer(props: {
     // Pi turns run for minutes with thread.isDisabled set the whole time, so
     // Pi keeps its model/effort controls live mid-turn (#1442) — the generic
     // disable rule (controlsDisabled) would lock them for the entire turn.
-    const modelEffortControlsDisabled = agentFlavor === 'pi' ? configurationControlsDisabled : controlsDisabled
+    const modelEffortControlsDisabled = isPiRpc ? configurationControlsDisabled : controlsDisabled
     const modelValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         if (!onModelChange || !supportsModelChange(agentFlavor)) return undefined
@@ -1813,7 +1816,7 @@ export function HappyComposer(props: {
         // provider-qualified selection name. No button until the catalog
         // resolves: a bare session model id has no provider and the sheet
         // would have no Model section to open anyway.
-        if (agentFlavor === 'pi') {
+        if (isPiRpc) {
             if (!selectedPiModel) return undefined
             return selectedPiModel.name ?? selectedPiModel.modelId
         }
@@ -1824,7 +1827,7 @@ export function HappyComposer(props: {
             : (!rawKey || rawKey === 'auto' || rawKey === 'default' ? null : rawKey)
         const option = modelOptions.find((candidate) => candidate.value === normalizedKey)
         return option?.label ?? rawKey ?? undefined
-    }, [isNarrowViewport, onModelChange, agentFlavor, selectedPiModel, model, modelOptions, selectedModelBase])
+    }, [isNarrowViewport, onModelChange, agentFlavor, isPiRpc, selectedPiModel, model, modelOptions, selectedModelBase])
     const effortValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         // Codex/OpenCode keep effort in modelReasoningEffort; same button, same wording.
@@ -1837,7 +1840,7 @@ export function HappyComposer(props: {
         if (agentFlavor === 'agy' && !availableEffortOptions?.length) return undefined
         // Pi: without a resolved catalog entry there is no capability map to
         // derive levels from; hide the button until the selected model is known.
-        if (agentFlavor === 'pi') {
+        if (isPiRpc) {
             if (!selectedPiModel || selectedPiModel.reasoning === false) return undefined
             const effectiveLevel = effort && isThinkingLevelSupported(effort, selectedPiModel?.thinkingLevelMap)
                 ? effort
@@ -1849,7 +1852,7 @@ export function HappyComposer(props: {
         if (!effort) return t('composer.effortDefault')
         const option = claudeEffortOptions.find((candidate) => candidate.value === effort)
         return option?.label ?? effort
-    }, [isNarrowViewport, showModelReasoningEffortSettings, modelReasoningEffort, codexReasoningEffortOptions, t, onEffortChange, agentFlavor, selectedPiModel, effort, claudeEffortOptions, availableEffortOptions])
+    }, [isNarrowViewport, showModelReasoningEffortSettings, modelReasoningEffort, codexReasoningEffortOptions, t, onEffortChange, agentFlavor, isPiRpc, selectedPiModel, effort, claudeEffortOptions, availableEffortOptions])
 
     // Wrapper for DOM onClick consumers: never leak the MouseEvent into the
     // `section` parameter (the gear must always open the full sheet).
@@ -1897,7 +1900,7 @@ export function HappyComposer(props: {
                                 <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">
                                     {t('misc.model')}
                                 </div>
-                                {agentFlavor === 'pi'
+                                {isPiRpc
                                     ? piModelGroups?.map((group) => (
                                         <div key={group.provider}>
                                             <div className="px-3 pt-2 pb-0.5 text-xs font-medium text-[var(--app-hint)]">
@@ -2075,7 +2078,7 @@ export function HappyComposer(props: {
                                                 : 'cursor-pointer hover:bg-[var(--app-secondary-bg)]'
                                         }`}
                                         onClick={() => handleEffortChange(
-                                            agentFlavor === 'pi' && effort === option.value ? null : option.value
+                                            isPiRpc && effort === option.value ? null : option.value
                                         )}
                                         onMouseDown={(e) => e.preventDefault()}
                                     >
@@ -2148,6 +2151,9 @@ export function HappyComposer(props: {
                                 <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">
                                     {t('misc.fastMode')}
                                 </div>
+                                {displayedServiceTier === 'fast' && fastModeActive === false ? (
+                                    <p className="px-3 pb-1 text-xs text-[var(--app-hint)]">{t('misc.fastModeInactive')}</p>
+                                ) : null}
                                 {fastModeOptions.map((option) => (
                                     <button
                                         key={option.value ?? 'standard'}
@@ -2281,7 +2287,7 @@ export function HappyComposer(props: {
     }, [
         showSettings,
         settingsSection,
-        agentFlavor,
+        isPiRpc,
         piModels,
         piSelectedModel,
         selectedPiModel,
@@ -2307,6 +2313,7 @@ export function HappyComposer(props: {
         codexReasoningEffortOptions,
         claudeEffortOptions,
         fastModeOptions,
+        fastModeActive,
         suggestions,
         selectedIndex,
         controlsDisabled,
@@ -2572,6 +2579,7 @@ export function HappyComposer(props: {
                                 modelValueOpen={showSettings && settingsSection !== 'effort'}
                                 onModelValueToggle={handleModelValueToggle}
                                 fastModeEnabled={displayedServiceTier === 'fast'}
+                                fastModeActive={fastModeActive}
                                 onFastModeToggle={onServiceTierChange
                                     ? () => handleServiceTierChange(displayedServiceTier === 'fast' ? 'standard' : 'fast')
                                     : undefined}

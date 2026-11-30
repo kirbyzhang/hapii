@@ -434,10 +434,10 @@ describe('resumeCommand', () => {
         }
     })
 
-    it('resumes a Pi target with effort', async () => {
+    it.each(['pi', 'omp'] as const)('resumes a %s target with effort', async (flavor) => {
         getLocalResumeTargetMock.mockResolvedValue({
             sessionId: 'hapi-session-pi',
-            flavor: 'pi',
+            flavor,
             directory: '/tmp/project',
             machineId: 'machine-1',
             active: false,
@@ -453,6 +453,7 @@ describe('resumeCommand', () => {
 
         expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
         expect(runPiMock).toHaveBeenCalledWith({
+            backend: flavor,
             existingSessionId: 'hapi-session-pi',
             workingDirectory: '/tmp/project',
             resumeSessionId: 'pi-session-123',

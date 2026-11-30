@@ -84,6 +84,7 @@ type SessionActionMenuProps = {
     forkDisabledReason?: string
     onSyncCodex?: () => void
     onSyncPi?: () => void
+    syncPiAgentLabel?: string
     onArchive: () => void
     onReopen?: () => void
     reopenDisabledReason?: string
@@ -286,6 +287,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         forkDisabledReason,
         onSyncCodex,
         onSyncPi,
+        syncPiAgentLabel = 'Pi',
         onArchive,
         onReopen,
         reopenDisabledReason,
@@ -550,7 +552,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         onClick={handleSyncPi}
                     >
                         <SyncIcon className="text-[var(--app-hint)]" />
-                        {t('session.action.syncPi')}
+                        {t('session.action.syncPi', { agent: syncPiAgentLabel })}
                     </button>
                 ) : null}
 

@@ -828,6 +828,7 @@ export function ComposerButtons(props: {
     modelValueOpen?: boolean
     onModelValueToggle?: () => void
     fastModeEnabled?: boolean
+    fastModeActive?: boolean
     onFastModeToggle?: () => void
     effortValueLabel?: string
     effortValueButtonRef?: Ref<HTMLButtonElement>
@@ -930,11 +931,12 @@ export function ComposerButtons(props: {
                         type="button"
                         aria-label={t('misc.fastMode')}
                         aria-pressed={props.fastModeEnabled}
-                        title={t('misc.fastMode')}
+                        title={t(props.fastModeEnabled && props.fastModeActive === false
+                            ? 'misc.fastModeInactive' : 'misc.fastMode')}
                         disabled={props.controlsDisabled}
                         onClick={props.onFastModeToggle}
                         className={`flex h-8 items-center rounded-full px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                            props.fastModeEnabled
+                            (props.fastModeActive ?? props.fastModeEnabled)
                                 ? 'bg-[var(--app-button)] text-[var(--app-button-text)]'
                                 : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                         }`}

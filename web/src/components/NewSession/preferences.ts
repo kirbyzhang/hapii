@@ -156,7 +156,7 @@ export function loadPreferredLaunchSettings(
             modelReasoningEffort: typeof parsed.modelReasoningEffort === 'string'
                 ? parsed.modelReasoningEffort
                 : 'default',
-            ...(agent === 'codex' && (parsed.serviceTier === 'fast' || parsed.serviceTier === 'standard')
+            ...((agent === 'codex' || agent === 'omp') && (parsed.serviceTier === 'fast' || parsed.serviceTier === 'standard')
                 ? { serviceTier: parsed.serviceTier } : {}),
             ...(permissionMode ? { permissionMode } : {})
         }
@@ -260,7 +260,7 @@ export function resolvePreferredLaunchSettings(
         cursorSelectedBase: preferred?.cursorSelectedBase ?? 'auto',
         effort,
         modelReasoningEffort,
-        ...(agent === 'codex' && preferred?.serviceTier ? { serviceTier: preferred.serviceTier } : {}),
+        ...((agent === 'codex' || agent === 'omp') && preferred?.serviceTier ? { serviceTier: preferred.serviceTier } : {}),
         ...(permissionMode ? { permissionMode } : {})
     }
 }

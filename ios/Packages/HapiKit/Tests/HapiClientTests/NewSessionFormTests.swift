@@ -124,6 +124,14 @@ struct NewSessionSpawnBodyTests {
         {"agent":"pi","directory":"/repo","effort":"minimal","model":"anthropic/claude-x","sessionType":"simple","yolo":false}
         """)
 
+        let omp = try canonicalBody(
+            NewSessionForm(directory: "/repo", agent: .omp, model: "other/model", effort: "low", yolo: true),
+            codexFastTierVisible: false
+        )
+        #expect(omp == """
+        {"agent":"omp","directory":"/repo","effort":"low","model":"other/model","sessionType":"simple"}
+        """)
+
         // Default sentinels stay off the wire.
         let kimi = try canonicalBody(
             NewSessionForm(directory: "/repo", agent: .kimi, permissionMode: .default),

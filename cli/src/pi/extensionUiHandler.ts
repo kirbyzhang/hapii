@@ -183,6 +183,10 @@ export class PiExtensionUiHandler {
         }
     }
 
+    dismissNativeRequest(id: string): void {
+        this.cancel(id, 'The agent closed this request', false);
+    }
+
     private registerPending(request: PendingExtensionRequest): void {
         if (this.tombstonedIds.has(request.id)) {
             logger.debug(`[pi] Rejecting reused extension request id ${request.id}`);

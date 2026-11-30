@@ -30,6 +30,7 @@ import { useFeatures } from '@/hooks/queries/useFeatures'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
+    getFlavorLabel,
     getPrimaryGithubPrRef,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
@@ -215,15 +216,19 @@ export function SessionHeader(props: {
         ? formatReasoningLabel(reasoningEffort, headerMetadata.showLabels)
         : null
     // Match expected Fast badge semantics (#1004): only explicit service tier, no effort/model heuristics.
-    const showFastBadge = agentFlavor === 'codex' && isFastServiceTier(props.serviceTier ?? session.serviceTier)
+    const showFastBadge = agentFlavor === 'omp'
+        ? session.active && session.metadata?.ompFastMode?.active === true
+        : agentFlavor === 'codex' && isFastServiceTier(props.serviceTier ?? session.serviceTier)
     const createdAtLabel = headerMetadata.createdAt ? formatSessionHeaderTimestamp(session.createdAt, locale) : null
     const updatedAtLabel = headerMetadata.updatedAt ? formatSessionHeaderTimestamp(session.updatedAt, locale) : null
     const codexSessionId = session.metadata?.flavor === 'codex'
         ? session.metadata.codexSessionId?.trim() || null
         : null
-    const piSessionId = session.metadata?.flavor === 'pi'
-        ? session.metadata.piSessionId?.trim() || null
-        : null
+    const historyFlavor = agentFlavor === 'omp' ? 'omp' : 'pi'
+    const historyAgent = getFlavorLabel(historyFlavor)
+    const nativeHistorySessionId = session.metadata?.flavor === 'omp'
+        ? session.metadata.ompSessionId?.trim() || null
+        : session.metadata?.flavor === 'pi' ? session.metadata.piSessionId?.trim() || null : null
     const { machines } = useMachines(api, Boolean(api))
     const machineLabelsById = useMachineLabels(machines)
     const machineLabel = useMemo(
@@ -382,25 +387,28 @@ export function SessionHeader(props: {
     }
 
     const handleSyncPi = async () => {
-        if (!api || !piSessionId || session.active || isSyncingPi) return
+        if (!api || !nativeHistorySessionId || session.active || isSyncingPi) return
 
         setIsSyncingPi(true)
         try {
-            const result = await api.importPiSessions({
-                sessionIds: [piSessionId],
+            const payload = {
+                sessionIds: [nativeHistorySessionId],
                 cwd: typeof session.metadata?.path === 'string' ? session.metadata.path : undefined,
                 machineId: typeof session.metadata?.machineId === 'string' ? session.metadata.machineId : undefined
-            })
-            const imported = result.results.find((item) => item.piSessionId === piSessionId)
+            }
+            const result = historyFlavor === 'omp' ? await api.importOmpSessions(payload) : await api.importPiSessions(payload)
+            const imported = result.results.find((item) => (
+                'piSessionId' in item ? item.piSessionId : item.sessionId
+            ) === nativeHistorySessionId)
             if (imported?.error) {
                 const message = imported.error.code === 'transcript_diverged'
-                    ? t('piImport.error.diverged')
+                    ? t('piImport.error.diverged', { agent: historyAgent })
                     : imported.error.code === 'session_active'
-                        ? t('piImport.error.active')
+                        ? t('piImport.error.active', { agent: historyAgent })
                         : imported.error.message
                 throw new Error(message)
             }
-            if (!imported) throw new Error(result.error || t('piImport.failed.body'))
+            if (!imported) throw new Error(result.error || t('piImport.failed.body', { agent: historyAgent }))
 
             await Promise.all([
                 queryClient.invalidateQueries({ queryKey: queryKeys.session(session.id) }),
@@ -408,17 +416,17 @@ export function SessionHeader(props: {
                 queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             ])
             addToast({
-                title: t('piImport.manual.success.title'),
+                title: t('piImport.manual.success.title', { agent: historyAgent }),
                 body: (imported.appended ?? 0) === 0
-                    ? t('piImport.manual.success.noNewMessages')
-                    : t('piImport.manual.success.body', { n: imported.appended ?? 0 }),
+                    ? t('piImport.manual.success.noNewMessages', { agent: historyAgent })
+                    : t('piImport.manual.success.body', { agent: historyAgent, n: imported.appended ?? 0 }),
                 sessionId: session.id,
                 url: `/sessions/${session.id}`
             })
         } catch (error) {
             addToast({
-                title: t('piImport.manual.failed.title'),
-                body: error instanceof Error ? error.message : t('piImport.failed.body'),
+                title: t('piImport.manual.failed.title', { agent: historyAgent }),
+                body: error instanceof Error ? error.message : t('piImport.failed.body', { agent: historyAgent }),
                 sessionId: session.id,
                 url: `/sessions/${session.id}`
             })
@@ -623,7 +631,8 @@ export function SessionHeader(props: {
                 onSetPinMode={api ? (mode) => void handleSetPinMode(mode) : undefined}
                 onExport={() => setExportOpen(true)}
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
-                onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
+                onSyncPi={api && nativeHistorySessionId && !session.active ? handleSyncPi : undefined}
+                syncPiAgentLabel={historyAgent}
                 onArchive={() => setArchiveOpen(true)}
                 onReopen={props.canReopen === false ? undefined : handleReopen}
                 reopenDisabledReason={props.reopenDisabledReason}

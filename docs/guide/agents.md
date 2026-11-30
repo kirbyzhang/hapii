@@ -25,7 +25,8 @@ agent's integration; their supported syntax varies by agent.
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
 | Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
-| Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
+| Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | no HAPI mode switch; the backend controls approvals | ✓ |
+| Oh My Pi | `hapi omp` | `omp --mode rpc` (JSON-line RPC over stdio) | — | ✓ | Managed by Oh My Pi | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
 
 Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command that prints a clear error, and existing Gemini sessions remain viewable in the web UI but cannot be resumed.
@@ -46,6 +47,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | DeepSeek Harness | — | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
 | Pi | ✓ | ✓ | Probed | — | ✓ |
+| Oh My Pi | ✓ | ✓ | — | — | ✓ |
 
 - **Steer** delivers a queued message into the running turn instead of waiting for it to end. See [Composer](./composer.md).
 - **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code or Codex conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
@@ -495,6 +497,12 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   Pi sessions include a `hapi_display_image` tool for showing local PNG, JPEG, GIF, or WebP images up to 25 MiB in the chat. Images returned by Pi tools render inline even when the selected model has no vision support. The display tool also returns image bytes to Pi's model context.
 
   On Pi versions with built-in MCP support (0.99+), HAPI also exposes its peer-session tools through Pi: `list_peers`, `inspect_peer`, `ping_peer`, and `spawn_peer`. Calls that read another session, send to it, or spawn a session require confirmation in the HAPI UI. `HAPI_DISABLE_PEER_TOOLS=1` hides the tools and keeps the disabled citation guidance in the system prompt.
+
+- **Oh My Pi** (`hapi omp`) — select **Oh My Pi** when creating a session. The runner checks for `omp` on its `PATH`. HAPIi tracks its models and native sessions separately from Pi and imports history from the active Oh My Pi profile. Support was verified with `omp` 19.2.1. Upgrade to that version or later if startup reports missing session settlement support.
+
+  The web app offers Fast Mode on supported models during creation and in an active Oh My Pi session. The default creation setting uses Oh My Pi's own service tier. The chat indicates when Fast Mode is active, which can differ from the selected setting when the provider falls back to standard processing. Oh My Pi keeps its native tier when a session is reopened. You can also send `/fast status`, `/fast on`, or `/fast off` from chat.
+
+  HAPIi supports Oh My Pi chat, models, and standard confirmation dialogs. Native history fork and rewind need support for Oh My Pi's session transitions. HTML `form` requests are cancelled until HAPI has an appropriate form renderer. [Oh My Pi RPC reference](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
 
 ## Related
 

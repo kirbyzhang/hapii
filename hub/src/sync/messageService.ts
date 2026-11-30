@@ -179,7 +179,7 @@ function getNormalizedDeliveryMode(
         return 'queue'
     }
 
-    return isObject(metadata) && metadata.flavor === 'pi' ? 'steer' : 'queue'
+    return isObject(metadata) && (metadata.flavor === 'pi' || metadata.flavor === 'omp') ? 'steer' : 'queue'
 }
 
 /**

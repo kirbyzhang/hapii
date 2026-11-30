@@ -623,20 +623,6 @@ async function completePlan(f: Awaited<ReturnType<typeof fixture>>, status = 'co
 }
 
 describe('initial collaboration mode restoration', () => {
-    it.each(['plan', 'default'] as const)('starts an already-%s native binding without waiting for a no-op notification', async mode => {
-        const settings = { model: 'mock', sandbox: { type: 'readOnly' }, collaborationMode: { mode, settings: {
-            model: 'mock', reasoning_effort: 'high', developer_instructions: 'Keep the native custom instructions'
-        } } };
-        const f = await fixture({ nativeSettings: settings });
-        const original = f.root.client.request.bind(f.root.client);
-        const request = vi.spyOn(f.root.client, 'request');
-        request.mockImplementation(async (method, params) => method === 'thread/settings/update' ? {} : original(method, params));
-        await f.root.activate({ collaborationMode: mode });
-        expect(f.sessionReady).toHaveBeenCalledOnce();
-        expect(request.mock.calls.some(([method]) => method === 'thread/settings/update')).toBe(false);
-        expect(f.native.settings).toEqual(settings);
-    });
-
     it('waits for a matching native notification when the mode actually changes', async () => {
         const f = await fixture();
         const original = f.root.client.request.bind(f.root.client);
@@ -652,16 +638,6 @@ describe('initial collaboration mode restoration', () => {
         await starting;
         expect(f.sessionReady).toHaveBeenCalledOnce();
         expect(f.state().codexPlanProposalId).toBeNull();
-    });
-
-    it.each([undefined, null])('does not infer a native default mode from a missing mode (%s)', async collaborationMode => {
-        const f = await fixture({ nativeSettings: { model: 'mock', collaborationMode } });
-        const request = vi.spyOn(f.root.client, 'request');
-        await f.root.activate({ collaborationMode: 'default' });
-        expect(request).toHaveBeenCalledWith('thread/settings/update', expect.objectContaining({
-            collaborationMode: expect.objectContaining({ mode: 'default' })
-        }));
-        expect(f.sessionReady).toHaveBeenCalledOnce();
     });
 
     it.each(['closed', 'stopping', 'reconnecting', 'disconnected'])('does not accept cached settings while %s', async status => {

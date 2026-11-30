@@ -287,9 +287,9 @@ describe('pingPeer', () => {
         expect(resumeCalls).toBe(1)
     })
 
-    it('waits for piSessionId before sending to a pi session', async () => {
+    it.each(['pi', 'omp'] as const)('waits for the %s native ID before sending', async (flavor) => {
         const sessionId = 'piiiiiii-1111-1111-1111-111111111111'
-        let piSessionId: string | undefined
+        const idField = flavor === 'omp' ? 'ompSessionId' : 'piSessionId'
         let getCount = 0
 
         const http = createHttpMock({
@@ -298,7 +298,7 @@ describe('pingPeer', () => {
                     return { status: 200, data: { token: 'jwt' } }
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
-                    expect(piSessionId).toBe('pi-ready-1')
+                    expect(getCount).toBeGreaterThanOrEqual(4)
                     return { status: 200, data: { ok: true } }
                 }
                 throw new Error(`unexpected POST ${url}`)
@@ -311,23 +311,24 @@ describe('pingPeer', () => {
                             sessions: [{
                                 id: sessionId,
                                 active: true,
-                                metadata: { name: 'Pi', flavor: 'pi' }
+                                metadata: { flavor }
                             }]
                         }
                     }
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}`)) {
                     getCount += 1
-                    if (getCount >= 2) {
-                        piSessionId = 'pi-ready-1'
-                    }
                     return {
                         status: 200,
                         data: {
                             session: {
                                 id: sessionId,
                                 active: true,
-                                metadata: { name: 'Pi', flavor: 'pi', piSessionId }
+                                metadata: {
+                                    flavor,
+                                    ...(flavor === 'omp' ? { piSessionId: 'not-the-omp-id' } : {}),
+                                    ...(getCount >= 4 ? { [idField]: 'native-ready-1' } : {}),
+                                }
                             }
                         }
                     }

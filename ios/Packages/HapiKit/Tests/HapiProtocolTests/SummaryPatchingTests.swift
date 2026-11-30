@@ -195,6 +195,14 @@ struct SummaryPatchingTests {
         )
         #expect(dsh?.agentSessionId == "dsh-1")
 
+        let omp = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path: "/p", host: "h", flavor: "omp",
+                piSessionId: "pi-1", ompSessionId: "  omp-1  "
+            )
+        )
+        #expect(omp?.agentSessionId == "omp-1")
+
         // Unknown flavor: legacy fallback chain, codex first, untrimmed.
         let unknown = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(

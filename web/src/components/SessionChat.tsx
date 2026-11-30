@@ -1223,6 +1223,8 @@ function SessionChatInner(props: SessionChatProps) {
             codexModelsState.models
         )
         : undefined
+    const ompFastMode = agentFlavor === 'omp' ? props.session.metadata?.ompFastMode : undefined
+    const canChangeOmpFastMode = Boolean(props.session.active && !controlledByUser && (ompFastMode?.supported || ompFastMode?.enabled))
     const codexModelOptions = useMemo(() => {
         if (agentFlavor !== 'codex') {
             return undefined
@@ -1448,22 +1450,24 @@ function SessionChatInner(props: SessionChatProps) {
         getClaudeEffortLevelsForModel(props.session.model ?? null, claudeModelsState.availableModels)
             ?.map((level) => ({ value: level }))
     ), [props.session.model, claudeModelsState.availableModels])
+    const piRpcFlavor = agentFlavor === 'pi' || agentFlavor === 'omp' ? agentFlavor : undefined
     const piModelsState = usePiModels({
         api: props.api,
         sessionId: props.session.id,
-        enabled: agentFlavor === 'pi' && props.session.active
+        flavor: piRpcFlavor,
+        enabled: Boolean(piRpcFlavor && props.session.active)
     })
     // Fallback to cached models from metadata when session is inactive
-    const piMetadata = props.session.metadata as Record<string, unknown> | null
-    const piCachedModels = piMetadata?.piAvailableModels as PiModelSummary[] | undefined ?? []
+    const piMetadata = props.session.metadata
+    const piCachedModels = (piRpcFlavor === 'omp' ? piMetadata?.ompAvailableModels : piMetadata?.piAvailableModels) as PiModelSummary[] | undefined
     // Provider-qualified selected model — disambiguates when two providers
     // share a modelId (hub persists this alongside the legacy modelId string).
-    const piSelectedModel = piMetadata?.piSelectedModel as { provider: string; modelId: string } | null | undefined
-    const piModels = agentFlavor === 'pi' ? (piModelsState.availableModels.length > 0 ? piModelsState.availableModels : piCachedModels) : undefined
+    const piSelectedModel = piRpcFlavor === 'omp' ? piMetadata?.ompSelectedModel : piMetadata?.piSelectedModel
+    const piModels = piRpcFlavor ? (piModelsState.availableModels.length > 0 ? piModelsState.availableModels : piCachedModels ?? []) : undefined
     const piContextWindow = useMemo(() => {
-        if (agentFlavor !== 'pi' || !props.session.model) return undefined
+        if (!piRpcFlavor || !props.session.model) return undefined
         return resolvePiContextWindow(piModels, piSelectedModel, props.session.model)
-    }, [agentFlavor, piModels, piSelectedModel, props.session.model])
+    }, [piRpcFlavor, piModels, piSelectedModel, props.session.model])
     const cursorCatalogReadinessArgs = useMemo(() => ({
         sessionLoading: cursorModelsState.isLoading,
         machineLoading: machineCursorModelsState.isLoading,
@@ -1575,7 +1579,8 @@ function SessionChatInner(props: SessionChatProps) {
         props.api,
         props.session.id,
         agentFlavor,
-        codexCollaborationModeSupported
+        codexCollaborationModeSupported,
+        canChangeOmpFastMode
     )
 
     const handleAcknowledgeModelError = useCallback(async () => {
@@ -2102,9 +2107,17 @@ function SessionChatInner(props: SessionChatProps) {
             props.onRefresh()
         } catch (e) {
             haptic.notification('error')
+            if (agentFlavor === 'omp') {
+                addToast?.({
+                    title: t('misc.fastMode'),
+                    body: e instanceof Error ? e.message : t('dialog.error.default'),
+                    sessionId,
+                    url: `/sessions/${sessionId}`,
+                })
+            }
             console.error('Failed to set service tier:', e)
         }
-    }, [setServiceTier, props.onRefresh, haptic])
+    }, [setServiceTier, props.onRefresh, haptic, addToast, agentFlavor, sessionId, t])
 
     // Abort handler
     const handleAbort = useCallback(async () => {
@@ -2663,7 +2676,7 @@ function SessionChatInner(props: SessionChatProps) {
                                         : claudeModelOptions
                         }
                         piModels={piModels}
-                        piSelectedModel={agentFlavor === 'pi' ? piSelectedModel : undefined}
+                        piSelectedModel={piRpcFlavor ? piSelectedModel : undefined}
                         availableModelReasoningEffortOptions={
                             agentFlavor === 'codex'
                                 ? codexReasoningEffortOptions
@@ -2748,7 +2761,7 @@ function SessionChatInner(props: SessionChatProps) {
                                         && cursorPicker.modelOptions.length > 0
                                         ? ((model) => handleCursorBaseModelChange(typeof model === 'string' ? model : model?.modelId ?? null))
                                         : undefined)
-                                    : agentFlavor === 'pi'
+                                    : piRpcFlavor
                                         ? (props.session.active && !piModelsState.error ? handleModelChange : undefined)
                                         : agentFlavor === 'grok'
                                             ? (props.session.active && !controlledByUser && !grokModelsState.error
@@ -2796,13 +2809,14 @@ function SessionChatInner(props: SessionChatProps) {
                                     : undefined)
                                 : handleEffortChange
                         }
-                        serviceTier={effectiveCodexServiceTier}
+                        serviceTier={ompFastMode ? (ompFastMode.enabled ? 'fast' : 'standard') : effectiveCodexServiceTier}
+                        fastModeActive={ompFastMode?.active}
                         onServiceTierChange={
-                            agentFlavor === 'codex'
+                            canChangeOmpFastMode || (agentFlavor === 'codex'
                                 && props.session.active
                                 && !controlledByUser
                                 && !codexModelsState.error
-                                && codexModelAdvertisesFastTier(props.session.model, codexModelsState.models)
+                                && codexModelAdvertisesFastTier(props.session.model, codexModelsState.models))
                                 ? handleServiceTierChange
                                 : undefined
                         }

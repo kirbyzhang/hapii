@@ -280,6 +280,17 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(onServiceTierChange).toHaveBeenCalledWith('standard')
     })
 
+    it('allows disabling an Oh My Pi Fast setting that is currently inactive', () => {
+        const onServiceTierChange = vi.fn()
+        renderComposer('omp', { serviceTier: 'fast', fastModeActive: false, onServiceTierChange })
+        const fast = screen.getByRole('button', { name: 'Fast Mode' })
+        expect(fast).toHaveAttribute('aria-pressed', 'true')
+        expect(fast).toHaveAttribute('title', 'Fast Mode is enabled but inactive for this model or provider.')
+        expect(fast).not.toHaveClass('bg-[var(--app-button)]')
+        fireEvent.click(fast)
+        expect(onServiceTierChange).toHaveBeenCalledWith('standard')
+    })
+
     it('does not show a fast toggle when it is unavailable', () => {
         renderComposer('codex', { onServiceTierChange: undefined })
         expect(screen.queryByRole('button', { name: 'Fast Mode' })).toBeNull()

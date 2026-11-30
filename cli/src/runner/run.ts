@@ -2248,8 +2248,8 @@ export function buildCliArgs(
             ? 'opencode'
             : agent === 'dsh'
               ? 'dsh'
-              : agent === 'pi'
-                ? 'pi'
+              : agent === 'pi' || agent === 'omp'
+                ? agent
                 : agent === 'agy'
                   ? 'agy'
                   : 'claude';
@@ -2259,8 +2259,8 @@ export function buildCliArgs(
       args.push('resume', options.resumeSessionId);
     } else if (agent === 'cursor') {
       args.push('--resume', options.resumeSessionId);
-    } else if (agent === 'pi') {
-      // Pi uses --session-id for exact session resume (RPC mode)
+    } else if (agent === 'pi' || agent === 'omp') {
+      // Both RPC wrappers accept --session-id for exact native resume.
       args.push('--session-id', options.resumeSessionId);
     } else {
       args.push('--resume', options.resumeSessionId);
@@ -2298,13 +2298,15 @@ export function buildCliArgs(
   if (options.model) {
     args.push('--model', options.model);
   }
-  if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy' || agent === 'kimi' || agent === 'copilot')) {
+  if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'omp' || agent === 'agy' || agent === 'kimi' || agent === 'copilot')) {
     args.push('--effort', options.effort);
   }
   if (options.modelReasoningEffort && (agent === 'codex' || agent === 'opencode')) {
     args.push('--model-reasoning-effort', options.modelReasoningEffort);
   }
-  if (options.serviceTier && agent === 'codex') {
+  // OMP saves its own per-family tiers in native history. Only an explicit
+  // creation preference should override that configuration, never a resume snapshot.
+  if (options.serviceTier && (agent === 'codex' || (agent === 'omp' && !options.resumeSessionId))) {
     args.push('--service-tier', options.serviceTier);
   }
   if (options.collaborationMode && options.collaborationMode !== 'default' && agent === 'codex') {
@@ -2315,7 +2317,7 @@ export function buildCliArgs(
   }
   // Pi RPC mode has no permission switching; never pass these flags to it
   // (the Pi parser rejects --permission-mode and ignores --yolo).
-  if (agent !== 'pi') {
+  if (agent !== 'pi' && agent !== 'omp') {
     if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
       args.push('--permission-mode', options.permissionMode);
     } else if (yolo) {

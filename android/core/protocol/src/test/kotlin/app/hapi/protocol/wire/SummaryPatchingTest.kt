@@ -204,6 +204,14 @@ class SummaryPatchingTest {
         )
         assertEquals("dsh-1", dsh?.agentSessionId)
 
+        val omp = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "omp",
+                piSessionId = "pi-1", ompSessionId = "  omp-1  ",
+            )
+        )
+        assertEquals("omp-1", omp?.agentSessionId)
+
         // Unknown flavor: legacy fallback chain, codex first, untrimmed.
         val unknown = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(path = "/p", host = "h", flavor = "newagent", claudeSessionId = "cl", codexSessionId = "cx")

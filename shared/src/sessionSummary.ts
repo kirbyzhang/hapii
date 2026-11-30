@@ -228,6 +228,7 @@ const AGENT_SESSION_ID_FIELD_BY_FLAVOR: Partial<Record<AgentFlavor, keyof Metada
     kimi: 'kimiSessionId',
     copilot: 'copilotSessionId',
     pi: 'piSessionId',
+    omp: 'ompSessionId',
     dsh: 'dshSessionId'
 }
 

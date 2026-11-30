@@ -106,6 +106,11 @@ import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
+type PiRuntimeFlavor = 'pi' | 'omp'
+
+function isPiRuntime(flavor: string | null | undefined): flavor is PiRuntimeFlavor {
+    return flavor === 'pi' || flavor === 'omp'
+}
 
 export type { Session, SyncEvent } from '@hapi/protocol/types'
 export type { Machine } from './machineCache'
@@ -1597,13 +1602,15 @@ export class SyncEngine {
                 }
             }
 
-            // Pi can be active before piSessionId lands (#1143) — wait briefly.
+            // An RPC wrapper can be active before its native session ID lands (#1143).
             const live = this.sessionCache.getSession(targetId)
-            if (live?.metadata?.flavor === 'pi') {
+            const liveFlavor = live?.metadata?.flavor
+            if (isPiRuntime(liveFlavor)) {
+                const nativeIdField = liveFlavor === 'omp' ? 'ompSessionId' : 'piSessionId'
                 const piReady = await waitUntilSessionActive({
                     getActive: () => {
                         const s = this.sessionCache.getSession(targetId)
-                        const id = s?.metadata?.piSessionId
+                        const id = s?.metadata?.[nativeIdField]
                         return typeof id === 'string' && id.length > 0
                     },
                     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -1612,7 +1619,7 @@ export class SyncEngine {
                     pollMs: 250,
                 })
                 if (!piReady) {
-                    releaseAndRetry({ reason: 'pi_session_id_missing', sessionId: targetId })
+                    releaseAndRetry({ reason: `${liveFlavor}_session_id_missing`, sessionId: targetId })
                     return
                 }
                 // Re-check active after pi wait (mid-wait flips).
@@ -4924,6 +4931,11 @@ export class SyncEngine {
         return isKnownFlavor(flavor) ? flavor : 'claude'
     }
 
+    private resolveResumeModel(session: Session): string | null {
+        const ompModel = session.metadata?.flavor === 'omp' ? session.metadata.ompSelectedModel : null
+        return ompModel ? `${ompModel.provider}/${ompModel.modelId}` : session.model ?? null
+    }
+
     private resolveAgentResumeId(session: Session, namespace: string): string | null {
         const metadata = session.metadata
         if (!metadata) {
@@ -4942,6 +4954,7 @@ export class SyncEngine {
         if (flavor === 'kimi') return metadata.kimiSessionId ?? null
         if (flavor === 'copilot') return metadata.copilotSessionId ?? null
         if (flavor === 'pi') return metadata.piSessionId ?? null
+        if (flavor === 'omp') return metadata.ompSessionId ?? null
         // Current DSH ACP profiles resume persisted sessions through their
         // `session/resume` method. Never fall through to a stale cross-flavor id.
         if (flavor === 'dsh') return metadata.dshSessionId ?? null
@@ -4993,7 +5006,7 @@ export class SyncEngine {
                 thinking: session.thinking,
                 controlledByUser: session.agentState?.controlledByUser === true,
                 agentSessionId,
-                model: session.model ?? null,
+                model: this.resolveResumeModel(session),
                 effort: session.effort ?? null,
                 modelReasoningEffort: session.modelReasoningEffort ?? null,
                 permissionMode: session.permissionMode,
@@ -5504,27 +5517,41 @@ export class SyncEngine {
         }
 
         const metadata = session.metadata!
+        const piRuntimeLabel = flavor === 'omp' ? 'Oh My Pi' : 'Pi'
+        const requiresPiNativeReady = isPiRuntime(flavor) && resumeToken !== undefined
 
         const targetMachine = this.resolveOnlineMachineForSession(
             session,
             namespace,
             {
                 strictMachineId: flavor === 'cursor'
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || requiresPiNativeReady
+                    || ((flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
             return { type: 'error', message: 'No machine online', code: 'no_machine_online' }
         }
 
-        if (flavor === 'pi' && resumeToken && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
-            return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
+        if (requiresPiNativeReady && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
+            return { type: 'error', message: `${piRuntimeLabel} resume requires an upgraded runner`, code: 'resume_failed' }
         }
-
-        const requiresPiNativeReady = flavor === 'pi' && resumeToken !== undefined
+        if (flavor === 'omp') {
+            try {
+                const omp = await this.getOmpAvailability(targetMachine.id)
+                if (!omp) {
+                    return { type: 'error', message: 'Oh My Pi requires an upgraded runner', code: 'resume_failed' }
+                }
+                if (!omp.available) {
+                    return { type: 'error', message: 'Oh My Pi is unavailable on the recorded machine', code: 'resume_unavailable' }
+                }
+            } catch {
+                return { type: 'error', message: 'Could not verify Oh My Pi availability on the recorded machine', code: 'resume_failed' }
+            }
+        }
         if (requiresPiNativeReady) {
             if (this.isPiResumeBlocked(access.sessionId)) {
-                return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
+                return { type: 'error', message: `${piRuntimeLabel} resume is already in progress`, code: 'resume_failed' }
             }
             this.piResumeInFlightIds.add(access.sessionId)
             this.sessionReadyIds.delete(access.sessionId)
@@ -5542,7 +5569,7 @@ export class SyncEngine {
                 })
             } catch {
                 this.piResumeInFlightIds.delete(access.sessionId)
-                return { type: 'error', message: 'Failed to record Pi resume attempt', code: 'resume_failed' }
+                return { type: 'error', message: `Failed to record ${piRuntimeLabel} resume attempt`, code: 'resume_failed' }
             }
         }
 
@@ -5642,7 +5669,7 @@ export class SyncEngine {
                 targetMachine.id,
                 directory,
                 flavor,
-                session.model ?? undefined,
+                this.resolveResumeModel(session) ?? undefined,
                 session.modelReasoningEffort ?? undefined,
                 undefined,
                 undefined,
@@ -5650,7 +5677,7 @@ export class SyncEngine {
                 resumeToken,
                 session.effort ?? undefined,
                 preferredPermissionMode,
-                session.serviceTier ?? undefined,
+                flavor === 'omp' ? undefined : session.serviceTier ?? undefined,
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
@@ -5691,8 +5718,8 @@ export class SyncEngine {
                 return {
                     type: 'error',
                     message: removed
-                        ? 'Pi runner created an unexpected session; upgrade the runner and retry'
-                        : 'Pi runner created an unexpected live session; upgrade the runner and retry',
+                        ? `${piRuntimeLabel} runner created an unexpected session; upgrade the runner and retry`
+                        : `${piRuntimeLabel} runner created an unexpected live session; upgrade the runner and retry`,
                     code: 'resume_failed'
                 }
             }
@@ -5722,7 +5749,7 @@ export class SyncEngine {
                     )
                     if (!inactive) {
                         await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
-                        return { type: 'error', message: 'Pi resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
+                        return { type: 'error', message: `${piRuntimeLabel} resume failed and the child is still active`, code: 'resume_failed', rollbackSafe: false }
                     }
                 }
                 return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }
@@ -5789,7 +5816,7 @@ export class SyncEngine {
                         )
                         if (!inactive) {
                             await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
-                            return { type: 'error', message: 'Pi native resume timed out and the child is still active', code: 'resume_failed', rollbackSafe: false }
+                            return { type: 'error', message: `${piRuntimeLabel} native resume timed out and the child is still active`, code: 'resume_failed', rollbackSafe: false }
                         }
                     }
                     if (resumedStartingMode === 'pty') {
@@ -5807,10 +5834,10 @@ export class SyncEngine {
                             }
                         }
                     }
-                    const message = flavor === 'pi'
+                    const message = requiresPiNativeReady
                         ? readyResult === 'ended'
-                            ? 'Pi session ended before native resume completed'
-                            : 'Pi session failed to become native-ready'
+                            ? `${piRuntimeLabel} session ended before native resume completed`
+                            : `${piRuntimeLabel} session failed to become native-ready`
                         : resumedStartingMode === 'pty'
                             ? readyResult === 'ended'
                                 ? 'Session ended before the agent PTY became ready'
@@ -5992,21 +6019,22 @@ export class SyncEngine {
             }
         }
 
-        if (metadata?.flavor === 'pi' && this.isPiResumeBlocked(access.sessionId)) {
+        if (metadata && isPiRuntime(metadata.flavor) && this.isPiResumeBlocked(access.sessionId)) {
+            const label = metadata.flavor === 'omp' ? 'Oh My Pi' : 'Pi'
             if (session.active) {
-                return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
+                return { type: 'error', message: `${label} resume is already in progress`, code: 'resume_failed' }
             }
             if (metadata.piResumeAttempt && !this.piResumeInFlightIds.has(access.sessionId)) {
                 const reconciled = await this.reconcilePersistedPiResumeAttempt(session)
                 return {
                     type: 'error',
                     message: reconciled
-                        ? 'Previous Pi resume attempt was cleaned up; retry'
-                        : 'Pi resume is already in progress',
+                        ? `Previous ${label} resume attempt was cleaned up; retry`
+                        : `${label} resume is already in progress`,
                     code: 'resume_failed'
                 }
             }
-            return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
+            return { type: 'error', message: `${label} resume is already in progress`, code: 'resume_failed' }
         }
 
         if (session.active) {
@@ -6276,6 +6304,7 @@ export class SyncEngine {
             && (prev?.grokSessionId ?? null) === (next.grokSessionId ?? null)
             && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)
             && (prev?.piSessionId ?? null) === (next.piSessionId ?? null)
+            && (prev?.ompSessionId ?? null) === (next.ompSessionId ?? null)
             && (prev?.kimiSessionId ?? null) === (next.kimiSessionId ?? null)
             && (prev?.agySessionId ?? null) === (next.agySessionId ?? null)
             && (prev?.copilotSessionId ?? null) === (next.copilotSessionId ?? null)
@@ -6285,13 +6314,19 @@ export class SyncEngine {
         if (this.piResumeInFlightIds.has(session.id) || this.piResumeQuarantinedIds.has(session.id)) return false
         if (session.metadata?.piResumeAttempt) return false
         if (this.sessionCache.getSessions().some((candidate) => candidate.metadata?.piResumeAttempt?.childSessionId === session.id)) return false
-        const piSessionId = session.metadata?.piSessionId
-        if (piSessionId && this.sessionCache.getSessions().some((candidate) =>
-            candidate.id !== session.id
-            && candidate.namespace === session.namespace
-            && candidate.metadata?.piResumeAttempt !== undefined
-            && candidate.metadata.piSessionId === piSessionId
-        )) return false
+        const flavor = session.metadata?.flavor
+        if (isPiRuntime(flavor)) {
+            const field = flavor === 'omp' ? 'ompSessionId' : 'piSessionId'
+            const nativeId = session.metadata?.[field]
+            if (nativeId && this.sessionCache.getSessions().some((candidate) =>
+                candidate.id !== session.id
+                && candidate.namespace === session.namespace
+                && candidate.metadata?.flavor === flavor
+                && candidate.metadata.machineId === session.metadata?.machineId
+                && candidate.metadata.piResumeAttempt !== undefined
+                && candidate.metadata[field] === nativeId
+            )) return false
+        }
         if (session.metadata?.flavor !== 'cursor') {
             return true
         }
@@ -6615,6 +6650,11 @@ export class SyncEngine {
         return await this.rpcGateway.getAgentAvailability(machineId)
     }
 
+    private async getOmpAvailability(machineId: string) {
+        const { agents } = await this.getAgentAvailability(machineId)
+        return agents.find((entry) => entry.agent === 'omp')
+    }
+
     async getUsageQuerySettings(machineId: string, agent: UsageQueryAgent): Promise<UsageQuerySettingsResponse> {
         return await this.rpcGateway.getUsageQuerySettings(machineId, agent)
     }
@@ -6794,17 +6834,24 @@ export class SyncEngine {
         ) as RpcListAgyModelsResponse
     }
 
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
+    async listPiModelsForMachine(machineId: string, flavor: PiRuntimeFlavor = 'pi'): Promise<RpcListPiModelsResponse> {
         return await this.modelListCache.get(
-            `${machineId}|pi-models`,
-            () => this.rpcGateway.listPiModelsForMachine(machineId),
+            `${machineId}|${flavor}-models`,
+            async () => {
+                // The legacy machine RPC ignores its parameters. Check that the
+                // runner knows OMP before asking it for a backend-specific catalog.
+                if (flavor === 'omp' && !(await this.getOmpAvailability(machineId))?.available) {
+                    return { success: false, error: 'Oh My Pi is unavailable on this machine' }
+                }
+                return await this.rpcGateway.listPiModelsForMachine(machineId, flavor)
+            },
             SyncEngine.modelListCacheable
         ) as RpcListPiModelsResponse
     }
 
-    async listPiModelsForSession(sessionId: string): Promise<RpcListPiModelsResponse> {
+    async listPiModelsForSession(sessionId: string, flavor: PiRuntimeFlavor = 'pi'): Promise<RpcListPiModelsResponse> {
         return await this.modelListCache.get(
-            `${sessionId}|pi-models`,
+            `${sessionId}|${flavor}-models`,
             () => this.rpcGateway.listPiModelsForSession(sessionId),
             SyncEngine.modelListCacheable
         ) as RpcListPiModelsResponse

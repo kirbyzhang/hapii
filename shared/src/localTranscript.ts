@@ -21,7 +21,7 @@ import {
  * the same result.
  */
 
-export const LOCAL_SESSION_FLAVORS = ['codex', 'pi', 'opencode', 'claude'] as const
+export const LOCAL_SESSION_FLAVORS = ['codex', 'pi', 'opencode', 'claude', 'omp'] as const
 
 export type LocalSessionFlavor = typeof LOCAL_SESSION_FLAVORS[number]
 
@@ -202,9 +202,9 @@ export function claudeToTranscript(session: ClaudeLocalSessionWithMessages): Loc
 
 // -- Pi ---------------------------------------------------------------------
 
-export function piToTranscriptSummary(session: PiLocalSessionSummary): LocalTranscriptSummary {
+export function piToTranscriptSummary(session: PiLocalSessionSummary, flavor: 'pi' | 'omp' = 'pi'): LocalTranscriptSummary {
     return transcriptSummaryBase({
-        flavor: 'pi',
+        flavor,
         id: session.id,
         title: session.title,
         lastUserMessage: session.lastUserMessage ?? null,
@@ -221,9 +221,9 @@ export function piToTranscriptSummary(session: PiLocalSessionSummary): LocalTran
     })
 }
 
-export function piToTranscript(session: PiLocalSessionWithMessages): LocalTranscript {
+export function piToTranscript(session: PiLocalSessionWithMessages, flavor: 'pi' | 'omp' = 'pi'): LocalTranscript {
     return {
-        ...piToTranscriptSummary(session),
+        ...piToTranscriptSummary(session, flavor),
         messages: session.messages.map((message) => ({
             id: message.localId,
             createdAt: message.createdAt,

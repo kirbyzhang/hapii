@@ -2767,30 +2767,58 @@ describe('session model', () => {
         }
     })
 
-    it('reopens Pi in place only after native-ready, preserving its id and history', async () => {
+    it.each(['pi', 'omp'] as const)('reopens %s in place only after native-ready, preserving its id and history', async (flavor) => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
         try {
-            const session = engine.getOrCreateSession('pi-in-place', {
-                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'pi', piSessionId: 'pi-native-1',
-                lifecycleState: 'archived', archivedBy: 'cli', archiveReason: 'Pi exited',
+            const nativeId = `${flavor}-native-1`
+            const session = engine.getOrCreateSession(`${flavor}-in-place`, {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor,
+                ...(flavor === 'omp' ? { ompSessionId: nativeId } : { piSessionId: nativeId }),
+                lifecycleState: 'archived', archivedBy: 'cli',
             }, null, 'default')
+            if (flavor === 'omp') {
+                await engine.applySessionConfig(session.id, { model: { provider: 'test-provider', modelId: 'model-1' }, serviceTier: 'fast' })
+                expect(engine.getSession(session.id)?.metadata?.ompSelectedModel).toEqual({ provider: 'test-provider', modelId: 'model-1' })
+                expect(engine.getSession(session.id)?.metadata?.piSelectedModel).toBeUndefined()
+                expect(engine.resolveLocalResumeTarget(session.id, 'default')).toMatchObject({
+                    type: 'success', target: { flavor: 'omp', agentSessionId: nativeId, model: 'test-provider/model-1' },
+                })
+            }
             store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'keep history' } })
             engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, { status: 'running', capabilities: { piExistingSessionResume: true } }, 'default')
             engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
             engine.handleSessionEnd({ sid: session.id, time: Date.now() })
-            let existing: string | undefined
+            const spawned = Promise.withResolvers<void>()
             let merges = 0
             ;(engine as any).sessionCache.mergeSessions = async () => { merges += 1 }
+            ;(engine as any).rpcGateway.getAgentAvailability = async (machineId: string) => {
+                expect(machineId).toBe('machine-1')
+                return { agents: [{ agent: 'omp', available: true }] }
+            }
             ;(engine as any).rpcGateway.spawnSession = async (...args: Parameters<SyncEngine['spawnSession']>) => {
-                existing = args[12]
+                expect(args[0]).toBe('machine-1')
+                expect(args[2]).toBe(flavor)
+                expect(args[3]).toBe(flavor === 'omp' ? 'test-provider/model-1' : undefined)
+                expect(args[8]).toBe(nativeId)
+                expect(args[11]).toBeUndefined()
+                expect(args[12]).toBe(session.id)
                 engine.handleSessionAlive({ sid: session.id, time: Date.now() })
-                engine.handleSessionReady({ sid: session.id, time: Date.now() })
+                spawned.resolve()
                 return { type: 'success', sessionId: session.id }
             }
-            const result = await engine.reopenSession(session.id, 'default')
+            let reopened = false
+            const reopening = engine.reopenSession(session.id, 'default').then((result) => {
+                reopened = true
+                return result
+            })
+            const beforeReady = await Promise.race([spawned.promise.then(() => 'spawned'), reopening])
+            expect(beforeReady).toBe('spawned')
+            await Bun.sleep(1)
+            expect(reopened).toBe(false)
+            engine.handleSessionReady({ sid: session.id, time: Date.now() })
+            const result = await reopening
             expect(result).toEqual({ type: 'success', sessionId: session.id, resumed: true })
-            expect(existing).toBe(session.id)
             expect(merges).toBe(0)
             expect(store.messages.getFirstMessages(session.id, 10)).toHaveLength(1)
         } finally { engine.stop() }
@@ -4404,6 +4432,36 @@ describe('session model', () => {
     })
 
     describe('session dedup by agent session ID', () => {
+        it('scopes Oh My Pi native IDs to its own flavor and machine', async () => {
+            const store = new Store(':memory:')
+            try {
+                const cache = new SessionCache(store, createPublisher([]))
+                const metadata = { path: '/tmp/project', host: 'localhost', machineId: 'machine-1' }
+                const pi = cache.getOrCreateSession('pi-tag', {
+                    ...metadata, flavor: 'pi', piSessionId: 'native-id',
+                }, null, 'default')
+                const omp = cache.getOrCreateSession('omp-tag', {
+                    ...metadata, flavor: 'omp', ompSessionId: 'native-id',
+                }, null, 'default')
+                const ompOtherMachine = cache.getOrCreateSession('omp-tag-other', {
+                    ...metadata, machineId: 'machine-2', flavor: 'omp', ompSessionId: 'native-id',
+                }, null, 'default')
+                const duplicate = cache.getOrCreateSession('omp-tag-duplicate', {
+                    ...metadata, flavor: 'omp', ompSessionId: 'native-id',
+                }, null, 'default')
+                cache.handleSessionAlive({ sid: omp.id, time: Date.now() })
+
+                await cache.deduplicateByAgentSessionId(duplicate.id)
+
+                expect(cache.getSession(duplicate.id)).toBeUndefined()
+                expect(cache.getSession(omp.id)).toBeDefined()
+                expect(cache.getSession(ompOtherMachine.id)).toBeDefined()
+                expect(cache.getSession(pi.id)).toBeDefined()
+            } finally {
+                store.close()
+            }
+        })
+
         it('merges duplicate when codexSessionId collides', async () => {
             const store = new Store(':memory:')
             const events: SyncEvent[] = []

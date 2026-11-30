@@ -773,7 +773,7 @@ export class RpcGateway {
 
     /**
      * Ask the CLI to deliver one queued message into the active Pi turn
-     * (Pi native steer). Only the pi flavor registers this handler.
+     * (Pi and Oh My Pi native steer).
      */
     async steerQueuedMessage(
         sessionId: string,
@@ -852,8 +852,9 @@ export class RpcGateway {
         return await this.machineRpc(machineId, RPC_METHODS.ListAgyModels, params, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListAgyModelsResponse
     }
 
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListPiModelsForMachine, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListPiModelsResponse
+    async listPiModelsForMachine(machineId: string, flavor: 'pi' | 'omp' = 'pi'): Promise<RpcListPiModelsResponse> {
+        const params = flavor === 'omp' ? { flavor } : {}
+        return await this.machineRpc(machineId, RPC_METHODS.ListPiModelsForMachine, params, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListPiModelsResponse
     }
 
     async listPiModelsForSession(sessionId: string): Promise<RpcListPiModelsResponse> {

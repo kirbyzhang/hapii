@@ -80,6 +80,7 @@ const SIMPLE_RESUME_TOKENS = [
     'kimiSessionId',
     'copilotSessionId',
     'piSessionId',
+    'ompSessionId',
     'dshSessionId',
     'agySessionId'
 ] as const

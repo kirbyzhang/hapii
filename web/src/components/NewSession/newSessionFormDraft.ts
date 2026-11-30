@@ -22,6 +22,7 @@ export type NewSessionFormDraft = {
     effort: LaunchEffort
     modelReasoningEffort: CodexReasoningEffort
     serviceTier: NewSessionServiceTier
+    ompServiceTier?: NewSessionServiceTier
     collaborationMode: CodexCollaborationMode
     copilotAgentMode: CopilotAgentMode
     yoloMode: boolean
@@ -69,6 +70,8 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                 ? ((parsed.modelReasoningEffort as CodexReasoningEffort | undefined) ?? 'default')
                 : 'default',
             serviceTier: agentPreserved && parsed.serviceTier === 'fast' ? 'fast' : 'standard',
+            ...(restoredAgent === 'omp' && (parsed.ompServiceTier === 'fast' || parsed.ompServiceTier === 'standard')
+                ? { ompServiceTier: parsed.ompServiceTier } : {}),
             collaborationMode: agentPreserved && parsed.collaborationMode === 'plan' ? 'plan' : 'default',
             copilotAgentMode: agentPreserved
                 ? normalizeCopilotAgentMode(parsed.copilotAgentMode)

@@ -98,6 +98,13 @@ describe('buildCliArgs', () => {
         expect(args).toContain('fast')
     })
 
+    it('passes explicit Oh My Pi startup tiers and leaves native resumes to restore their own tiers', () => {
+        const initial = buildCliArgs('omp', { directory: '/tmp', serviceTier: 'fast' })
+        const resumed = buildCliArgs('omp', { directory: '/tmp', serviceTier: 'standard', resumeSessionId: 'native-id' })
+        expect(initial.slice(initial.indexOf('--service-tier'), initial.indexOf('--service-tier') + 2)).toEqual(['--service-tier', 'fast'])
+        expect(resumed).not.toContain('--service-tier')
+    })
+
     it('passes --collaboration-mode through for codex Plan mode', () => {
         const args = buildCliArgs('codex', {
             directory: '/tmp',
@@ -268,19 +275,19 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--cursor-worktree')
     })
 
-    it('uses --session-id for pi resume (not --resume)', () => {
-        const args = buildCliArgs('pi', {
+    it.each(['pi', 'omp'])('uses --session-id for %s resume', (agent) => {
+        const args = buildCliArgs(agent, {
             directory: '/tmp',
             resumeSessionId: 'some-pi-session-id',
         })
         expect(args).not.toContain('--resume')
         expect(args).toContain('--session-id')
         expect(args).toContain('some-pi-session-id')
-        expect(args[0]).toBe('pi')
+        expect(args[0]).toBe(agent)
     })
 
-    it('reuses the original HAPI row for Pi native resume', () => {
-        const args = buildCliArgs('pi', {
+    it.each(['pi', 'omp'])('reuses the original HAPI row for %s native resume', (agent) => {
+        const args = buildCliArgs(agent, {
             directory: '/tmp',
             resumeSessionId: 'pi-native-session-1',
             existingSessionId: 'hapi-session-pi-1',
@@ -346,8 +353,8 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--resume-drops-turn')
     })
 
-    it('passes --effort for pi agent', () => {
-        const args = buildCliArgs('pi', {
+    it.each(['pi', 'omp'])('passes --effort for %s', (agent) => {
+        const args = buildCliArgs(agent, {
             directory: '/tmp',
             effort: 'high',
         })

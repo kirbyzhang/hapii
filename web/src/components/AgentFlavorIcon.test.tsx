@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { render } from '@testing-library/react'
 import { AGENT_FLAVORS } from '@hapi/protocol'
 import { AgentFlavorIcon } from './AgentFlavorIcon'
+import ohMyPiLogo from './icons/OhMyPi.svg'
 
 // Flavors backed by a @lobehub/icons brand logo.
-const LOGO_FLAVORS = AGENT_FLAVORS.filter((f) => f !== 'pi')
+const LOGO_FLAVORS = AGENT_FLAVORS.filter((f) => f !== 'pi' && f !== 'omp')
 
 function getWrapper(container: HTMLElement): HTMLElement {
     const wrapper = container.querySelector('span')
@@ -44,6 +45,14 @@ describe('AgentFlavorIcon', () => {
         const svg = container.querySelector('svg')
         expect(svg).not.toBeNull()
         expect(getWrapper(container).className).not.toContain('rounded-sm')
+    })
+
+    it('renders the bundled Oh My Pi logo', () => {
+        const { container } = render(<AgentFlavorIcon flavor=" OMP " />)
+        const icon = getWrapper(container)
+        expect(icon.querySelector('img')?.getAttribute('src')).toBe(ohMyPiLogo)
+        expect(icon.textContent).toBe('')
+        expect(icon.getAttribute('aria-hidden')).toBe('true')
     })
 
     it.each([null, undefined, '', '   ', 'mystery-cli'])(

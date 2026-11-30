@@ -7,17 +7,17 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createRunnerLifecycle, createModeChangeHandler, setControlledByUser } from '@/agent/runnerLifecycle';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { PiTransport } from './piTransport';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import type { PiBackend } from '@/agent/agentLaunchCommand';
 import { PiSession } from './session';
 import { PiConversationHistory, PiHistoryRestoreError } from './conversationHistory';
 import { parsePiModels, parsePiCommands, PiRpcTimeoutError, sendPiRpcAndWait, wireTransportEvents } from './loop';
 import { convertPiCompactionUsage } from './piEventConverter';
-import { PiThinkingLevelSchema, SetSessionConfigPayloadSchema, PiCompactResultSchema, PiFullSessionStatsSchema } from './schemas';
+import { PiThinkingLevelSchema, SetSessionConfigPayloadSchema, PiCompactResultSchema, PiFullSessionStatsSchema, OmpFastModeResultSchema } from './schemas';
 import type { PiImageContent, PiThinkingLevel } from './types';
 import { parsePiSpecialCommand, parseLeadingSlashName, type PiSpecialCommand } from './specialCommands';
 import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promptQueue';
 import { PiSteerDispatcher } from './steerDispatcher';
-import { materializePiExtension } from './hapiExtension';
+import { materializeOmpConfig, materializePiExtension } from './hapiExtension';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
@@ -189,10 +189,12 @@ export function failPiHistoryOnRestoreError(error: unknown, failNativeStartup: (
 }
 
 export async function runPi(opts: {
+    backend?: PiBackend;
     startedBy?: 'runner' | 'terminal';
     startingMode?: 'local' | 'remote';
     model?: string;
     effort?: string;
+    serviceTier?: 'fast' | 'standard';
     resumeSessionId?: string;
     existingSessionId?: string;
     /** Fresh machine-spawn stub (`--hapi-session-id`); adopt via bootstrapSession. */
@@ -200,6 +202,9 @@ export async function runPi(opts: {
     workingDirectory?: string;
 } = {}): Promise<void> {
     const workingDirectory = opts.workingDirectory ?? getInvokedCwd();
+    const backend = opts.backend ?? 'pi';
+    const selectedModelKey = backend === 'omp' ? 'ompSelectedModel' : 'piSelectedModel';
+    const availableModelsKey = backend === 'omp' ? 'ompAvailableModels' : 'piAvailableModels';
     const startedBy = opts.startedBy ?? 'terminal';
     // Pi only runs as `pi --mode rpc` with piped stdio — there is no local
     // terminal/TUI input path (unlike Claude/Codex). Defaulting a terminal
@@ -214,12 +219,12 @@ export async function runPi(opts: {
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
             sessionId: opts.existingSessionId,
-            flavor: 'pi',
+            flavor: backend,
             startedBy,
             workingDirectory,
         })
         : await bootstrapSession({
-            flavor: 'pi',
+            flavor: backend,
             startedBy,
             workingDirectory,
             // Do not seed the hub session model from opts.model: it is unconfirmed
@@ -235,6 +240,7 @@ export async function runPi(opts: {
     setControlledByUser(apiSession, startingMode);
 
     const piSession = new PiSession({
+        backend,
         api: bootstrap.api,
         client: apiSession,
         path: workingDirectory,
@@ -246,6 +252,7 @@ export async function runPi(opts: {
     });
 
     const extensionPath = await materializePiExtension();
+    const ompConfig = backend === 'omp' ? await materializeOmpConfig() : null;
     const peerMcpServer = isPeerToolsDisabled()
         ? null
         : await startHappyServer(apiSession, {
@@ -253,24 +260,60 @@ export async function runPi(opts: {
             enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
     const transportArgs = ['--mode', 'rpc', '--extension', extensionPath];
-    if (opts.resumeSessionId) {
+    if (backend === 'omp') {
+        transportArgs.push('--allow-home', `--config=${ompConfig}`);
+        if (opts.resumeSessionId) transportArgs.push(`--resume=${opts.resumeSessionId}`);
+    } else if (opts.resumeSessionId) {
         transportArgs.push('--session', opts.resumeSessionId);
     }
     const transportEnv = { ...process.env };
+    if (backend === 'omp') transportEnv.PI_RPC_EMIT_TITLE = '1';
     if (peerMcpServer) {
         transportEnv.HAPI_PI_MCP_URL = peerMcpServer.url;
     } else {
         delete transportEnv.HAPI_PI_MCP_URL;
     }
     const transport = new PiTransport({
-        command: getAgentLaunchCommand('pi'),
+        command: backend,
+        dialect: backend,
         args: transportArgs,
         cwd: workingDirectory,
         env: transportEnv,
     });
+    const setOmpFastMode = async (enabled: boolean): Promise<void> => {
+        const data = await sendPiRpcAndWait(piSession, transport, { type: 'set_fast_mode', enabled });
+        const parsed = OmpFastModeResultSchema.safeParse(data);
+        if (!parsed.success) throw new Error('Oh My Pi returned invalid Fast Mode state');
+        piSession.updateOmpFastMode(parsed.data.enabled, parsed.data.active);
+    };
+    let startupFastMode: Promise<void> | undefined;
+    const applyStartupFastMode = (): Promise<void> | undefined => {
+        if (backend !== 'omp' || !opts.serviceTier) return undefined;
+        startupFastMode ??= piSession.startupModelSettled.then(async () => {
+            try {
+                const requested = piSession.initialModel;
+                if (requested && requested !== piSession.currentModel
+                    && requested !== `${piSession.currentProvider}/${piSession.currentModel}`) {
+                    throw new Error('the requested model could not be loaded');
+                }
+                await piSession.runRuntimeMutation(() => setOmpFastMode(opts.serviceTier === 'fast'), {
+                    poisonOnError: (error) => error instanceof PiRpcTimeoutError,
+                });
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                if (error instanceof PiRpcTimeoutError) {
+                    failNativeStartup(new Error(`Oh My Pi Fast Mode outcome is indeterminate: ${detail}`));
+                } else {
+                    piSession.sendSessionEvent({ type: 'message', message: `Oh My Pi Fast Mode could not be changed: ${detail}` });
+                }
+            }
+        });
+        return startupFastMode;
+    };
     const conversationHistory = new PiConversationHistory(
         piSession,
         (command, timeoutMs) => sendPiRpcAndWait(piSession, transport, command, timeoutMs),
+        backend === 'pi',
     );
     let historyBaseline: Promise<boolean> | null = null;
     let historyInitialization: Promise<void> | null = null;
@@ -281,6 +324,7 @@ export async function runPi(opts: {
     const initializeHistory = (): Promise<void> => {
         historyInitialization ??= initializeHistoryBaseline().then(async (baselineReady) => {
             if (baselineReady) await conversationHistory.probeCapabilities();
+            await applyStartupFastMode();
         });
         return historyInitialization;
     };
@@ -443,12 +487,14 @@ export async function runPi(opts: {
     // that has not started yet, or to interrupt one that has.
     let activeCompact: { rpcStarted: boolean; cancelled: boolean } | null = null;
     let activePromptLocalId: string | undefined;
+    let ompFastCommandInFlight = false;
     let historyPumpDeferred = false;
     let agentLifecycleStarted = false;
     let nextOutboundSequence = 0;
 
     const setPromptCommandInFlight = (value: boolean): void => {
         promptCommandInFlight = value;
+        if (!value) ompFastCommandInFlight = false;
         piSession.setPromptInFlight(value);
     };
 
@@ -605,10 +651,12 @@ export async function runPi(opts: {
             conversationHistory.registerUserEntry(dequeued.localId);
             pendingLocalIds.push(dequeued.localId);
         }
+        ompFastCommandInFlight = backend === 'omp' && parseLeadingSlashName(dequeued.message)?.toLowerCase() === 'fast';
         transport.send({ id: promptId, type: 'prompt', message: dequeued.message, ...(dequeued.images.length > 0 ? { images: dequeued.images } : {}) });
     };
 
     transportEvents = wireTransportEvents(transport, piSession, pendingLocalIds, {
+        waitForPromptResult: backend === 'omp',
         onStartupFailure: failNativeStartup,
         conversationHistory,
         onReady: () => piSession.runWhenReady(pumpPromptQueue),
@@ -640,7 +688,11 @@ export async function runPi(opts: {
                     guard.reject(new Error(`Pi compensating abort failed: ${detail}`));
                 });
         },
-        onAgentSettled: markPromptBoundarySettled,
+        onAgentSettled: () => {
+            if (backend === 'omp') transport.send({ type: 'get_state' });
+            markPromptBoundarySettled();
+        },
+        relayOmpFastCommandOutput: () => ompFastCommandInFlight,
         onPromptRejected: (localId) => {
             const rejectedLocalId = localId ?? activePromptLocalId;
             if (rejectedLocalId) conversationHistory.rejectPendingEntry(rejectedLocalId);
@@ -653,10 +705,11 @@ export async function runPi(opts: {
                 if (pendingLocalIds[0] === rejectedLocalId) pendingLocalIds.shift();
                 piSession.emitMessagesConsumed([rejectedLocalId], { clearQueuedThinkingGrace: true });
             }
-            if (activeAbortGuard) {
+            if (activeAbortGuard && backend === 'pi') {
                 activeAbortGuard.lifecycleMissingObserved = true;
                 return false;
             }
+            if (backend === 'omp') transport.send({ type: 'get_state' });
             markPromptBoundarySettled();
             return true;
         },
@@ -764,6 +817,9 @@ export async function runPi(opts: {
         }
         const config = parsed.data;
         logger.debug(`[pi] SetSessionConfig received: ${JSON.stringify(config)}`);
+        if (config.serviceTier !== undefined && backend !== 'omp') {
+            throw new Error('Fast Mode is unavailable for this agent');
+        }
 
         // Resolve requested values WITHOUT mutating PiSession yet. Commit them
         // only after Pi confirms via sendPiRpcAndWait, otherwise a rejected
@@ -803,6 +859,7 @@ export async function runPi(opts: {
         }
 
         try {
+            await applyStartupFastMode();
             return await piSession.runRuntimeMutation(async () => {
                 // Forward changes to Pi process — wait for Pi to confirm before
                 // committing to PiSession or reporting applied. The runtime mutation
@@ -837,6 +894,7 @@ export async function runPi(opts: {
                     await sendPiRpcAndWait(piSession, transport, { type: 'set_thinking_level', level });
                     piSession.currentThinkingLevel = requestedThinkingLevel;
                 }
+                if (config.serviceTier !== undefined) await setOmpFastMode(config.serviceTier === 'fast');
                 piSession.pushKeepAlive();
 
                 // Return provider-qualified model so the hub persists piSelectedModel.
@@ -850,6 +908,7 @@ export async function runPi(opts: {
                     applied: {
                         model: appliedModel,
                         effort: piSession.currentThinkingLevel,
+                        ...(config.serviceTier !== undefined ? { serviceTier: piSession.ompServiceTier } : {}),
                     },
                 };
             }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });
@@ -874,10 +933,10 @@ export async function runPi(opts: {
             }
             try {
                 const data = await sendPiRpcAndWait(piSession, transport, { type: 'get_available_models' });
-                const models = parsePiModels(data);
+                const models = parsePiModels(data, backend);
                 if (models.length > 0) {
                     piSession.cachedPiModels = models;
-                    piSession.updateMetadata(meta => ({ ...meta, piAvailableModels: models }));
+                    piSession.updateMetadata(meta => ({ ...meta, [availableModelsKey]: models }));
                 }
                 return { success: true, availableModels: models, currentModelId: piSession.currentModel };
             } catch (error) {
@@ -908,7 +967,7 @@ export async function runPi(opts: {
         if (piSession.cachedPiModels.length > 0) return piSession.cachedPiModels;
         try {
             const data = await sendPiRpcAndWait(piSession, transport, { type: 'get_available_models' });
-            const models = parsePiModels(data);
+            const models = parsePiModels(data, backend);
             if (models.length > 0) piSession.cachedPiModels = models;
             return models;
         } catch {
@@ -927,7 +986,7 @@ export async function runPi(opts: {
                 // templates, and skills — never its TUI builtins. Merge the
                 // HAPI-side builtin list (the subset translatable to Pi RPC)
                 // so the web / menu exposes /compact, /session, /model, /help.
-                commands: mergeSlashCommands([...getBuiltinSlashCommands('pi'), ...slashCommands]),
+                commands: mergeSlashCommands([...getBuiltinSlashCommands(backend), ...slashCommands]),
             };
         }
     );
@@ -953,7 +1012,7 @@ export async function runPi(opts: {
 
         switch (command.type) {
             case 'help':
-                sendEvent(PI_HELP_TEXT);
+                sendEvent(backend === 'omp' ? PI_HELP_TEXT.replace('HAPI Pi', 'HAPI Oh My Pi') : PI_HELP_TEXT);
                 return;
             case 'session': {
                 try {
@@ -1008,7 +1067,7 @@ export async function runPi(opts: {
                         // reflect a provider-qualified switch.
                         piSession.updateMetadata((meta) => ({
                             ...meta,
-                            piSelectedModel: { provider: match.provider, modelId: match.modelId },
+                            [selectedModelKey]: { provider: match.provider, modelId: match.modelId },
                         }));
                         piSession.pushKeepAlive();
                     }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });
@@ -1456,7 +1515,9 @@ export async function runPi(opts: {
     // worse. markReady is idempotent, so a real get_state that lands first wins.
     const readyFallback = setTimeout(() => {
         if (piSession.isReady) return;
-        if (piSession.expectedNativeSessionId) {
+        if (backend === 'omp') {
+            failNativeStartup(new Error(`Oh My Pi did not become ready within ${PI_READY_FALLBACK_MS}ms`));
+        } else if (piSession.expectedNativeSessionId) {
             failNativeStartup(new Error(`Pi native resume did not become ready within ${PI_READY_FALLBACK_MS}ms`));
         } else {
             logger.debug('[pi] get_state ready signal not seen within grace — establishing history baseline before draining buffered messages');

@@ -54,6 +54,26 @@ afterEach(() => {
 })
 
 describe('runPiModelsProbe spawn', () => {
+    it('uses Oh My Pi RPC flags and keeps the Pi catalog separate', async () => {
+        killMock.mockResolvedValue(true)
+
+        const pending = listPiModelsForMachine('omp')
+        child.emitModelsResponse([{ id: 'm1', provider: 'p1' }])
+        await pending
+
+        expect(spawnMock).toHaveBeenCalledWith(
+            'omp',
+            ['--mode', 'rpc', '--no-session', '--no-skills', '--allow-home'],
+            expect.any(Object),
+        )
+
+        const pi = listPiModelsForMachine('pi')
+        child.emitModelsResponse([{ id: 'm2', provider: 'p2' }])
+        await expect(pi).resolves.toMatchObject({ availableModels: [{ provider: 'p2', modelId: 'm2' }] })
+        await expect(listPiModelsForMachine('omp')).resolves.toMatchObject({ availableModels: [{ provider: 'p1', modelId: 'm1' }] })
+        expect(spawnMock).toHaveBeenCalledTimes(2)
+    })
+
     it('probes from the runner cwd so project-local providers stay visible', async () => {
         // A runner started inside a project must keep seeing that project's
         // .pi/extensions providers, which the replaced --list-models probe

@@ -123,6 +123,7 @@ object SummaryPatching {
                 "kimi" -> metadata.kimiSessionId
                 "copilot" -> metadata.copilotSessionId
                 "pi" -> metadata.piSessionId
+                "omp" -> metadata.ompSessionId
                 "dsh" -> metadata.dshSessionId
                 else -> null
             }

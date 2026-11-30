@@ -4,6 +4,7 @@ import type { Metadata } from '@/api/types';
 import type { PiCommandSummary, PiThinkingLevel } from './types';
 import type { PiModelSummary } from '@hapi/protocol/apiTypes';
 import type { PiRpcResolver } from './loop';
+import type { PiBackend } from '@/agent/agentLaunchCommand';
 
 /**
  * The parts of `get_state` which must move atomically with a native session
@@ -26,6 +27,7 @@ export type PiNativeRuntimeState = {
  * This class manages Pi-specific runtime state and hub keepAlive.
  */
 export class PiSession {
+    readonly backend: PiBackend;
     readonly api: ApiClient;
     readonly client: ApiSessionClient;
     readonly path: string;
@@ -43,6 +45,7 @@ export class PiSession {
     // successful set_thinking_level).
     currentModel: string | null | undefined;
     currentThinkingLevel: PiThinkingLevel | null | undefined;
+    private ompFastMode?: Metadata['ompFastMode'];
     // Pi's set_model requires provider + modelId; learned from get_state
     currentProvider: string | null = null;
     // Startup model from opts.model — prevents get_state from overwriting it
@@ -56,6 +59,7 @@ export class PiSession {
      */
     readonly startupModelSettled: Promise<void>;
     resolveStartupModelSettled: (() => void) | null = null;
+    private startupModelSelectionStarted = false;
     // A runner/native resume must prove that Pi loaded this exact session with
     // a non-empty get_state sessionId. Missing or contradictory IDs fail closed.
     expectedNativeSessionId: string | null;
@@ -102,6 +106,7 @@ export class PiSession {
     private keepAliveInterval: NodeJS.Timeout | null = null;
 
     constructor(opts: {
+        backend?: PiBackend;
         api: ApiClient;
         client: ApiSessionClient;
         path: string;
@@ -111,6 +116,7 @@ export class PiSession {
         model?: string | null;
         expectedNativeSessionId?: string;
     }) {
+        this.backend = opts.backend ?? 'pi';
         this.api = opts.api;
         this.client = opts.client;
         this.path = opts.path;
@@ -147,6 +153,12 @@ export class PiSession {
     /** True only after Pi itself has completed a successful get_state. */
     get isNativeReady(): boolean {
         return this.nativeReadyAnnounced;
+    }
+
+    beginStartupModelSelection(): boolean {
+        if (!this.initialModel || (this.backend === 'omp' && this.startupModelSelectionStarted)) return false;
+        this.startupModelSelectionStarted = true;
+        return true;
     }
 
     /**
@@ -301,21 +313,18 @@ export class PiSession {
         this.currentNativeSessionFile = identity.sessionFile;
         this.applyNativeRuntimeState(runtime);
         this.updateMetadata((metadata) => {
-            let next = metadataUpdater?.({
-                ...metadata,
-                piSessionId: identity.sessionId,
-            }) ?? {
-                ...metadata,
-                piSessionId: identity.sessionId,
-            };
+            const nativeIdKey = this.backend === 'omp' ? 'ompSessionId' : 'piSessionId';
+            const selectedModelKey = this.backend === 'omp' ? 'ompSelectedModel' : 'piSelectedModel';
+            const withIdentity = { ...metadata, [nativeIdKey]: identity.sessionId };
+            let next = metadataUpdater?.(withIdentity) ?? withIdentity;
             // A get_state model/provider pair is the authoritative provider-
             // qualified selection for the newly active native branch. Preserve
             // existing metadata only when an older Pi omitted both fields.
             if (runtime.model !== undefined || runtime.provider !== undefined) {
                 next = { ...next };
-                delete next.piSelectedModel;
+                delete next[selectedModelKey];
                 if (this.currentModel && this.currentProvider) {
-                    next.piSelectedModel = {
+                    next[selectedModelKey] = {
                         provider: this.currentProvider,
                         modelId: this.currentModel,
                     };
@@ -450,7 +459,22 @@ export class PiSession {
         const runtime: NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]> = {};
         if (this.currentModel !== undefined) runtime.model = this.currentModel;
         if (this.currentThinkingLevel !== undefined) runtime.effort = this.currentThinkingLevel;
+        if (this.ompServiceTier !== undefined) runtime.serviceTier = this.ompServiceTier;
         return Object.keys(runtime).length > 0 ? runtime : undefined;
+    }
+
+    get ompServiceTier(): 'fast' | 'standard' | undefined {
+        if (!this.ompFastMode) return undefined;
+        return this.ompFastMode.enabled ? 'fast' : 'standard';
+    }
+
+    updateOmpFastMode(enabled: boolean, active: boolean, supported = this.ompFastMode?.supported ?? false): void {
+        if (this.backend !== 'omp') return;
+        if (this.ompFastMode?.enabled === enabled && this.ompFastMode.active === active && this.ompFastMode.supported === supported) return;
+        const state = { enabled, active, supported };
+        this.ompFastMode = state;
+        this.updateMetadata((metadata) => ({ ...metadata, ompFastMode: state }));
+        this.pushKeepAlive();
     }
 
     pushKeepAlive(): void {

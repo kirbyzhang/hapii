@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -153,6 +153,9 @@ export function NewSession(props: {
     const [suppressSuggestions, setSuppressSuggestions] = useState(false)
     const [isDirectoryFocused, setIsDirectoryFocused] = useState(false)
     const [agent, setAgent] = useState<AgentType>(loadPreferredAgent)
+    const piRpcFlavor = agent === 'pi' || agent === 'omp' ? agent : undefined
+    const piImportFlavor = piRpcFlavor ?? 'pi'
+    const piImportLabel = getFlavorLabel(piImportFlavor)
     // Snapshot a saved HAPI YOLO toggle for bridge flavors (incl. Cursor after
     // native-select move). null = no sticky key; true/false = migrate into native mode.
     const [legacyYoloBridge] = useState(() => {
@@ -174,6 +177,7 @@ export function NewSession(props: {
     const [modelReasoningEffort, setModelReasoningEffort] = useState<CodexReasoningEffort>('default')
     const [opencodeSelectedModel, setOpencodeSelectedModel] = useState<string | null | undefined>(undefined)
     const [serviceTier, setServiceTier] = useState<NewSessionServiceTier>('standard')
+    const [ompServiceTier, setOmpServiceTier] = useState<NewSessionServiceTier>()
     const [collaborationMode, setCollaborationMode] = useState<CodexCollaborationMode>('default')
     const [copilotAgentMode, setCopilotAgentMode] = useState<CopilotAgentMode>('interactive')
     const [yoloMode, setYoloMode] = useState(loadPreferredYoloMode)
@@ -191,20 +195,33 @@ export function NewSession(props: {
     const [isImportingCodexSession, setIsImportingCodexSession] = useState(false)
     const [isCodexImportDialogOpen, setIsCodexImportDialogOpen] = useState(false)
     const piImportApiAdapter = useMemo<LocalSessionImportApi>(() => ({
-        getLocalSessions: (_flavor, cwd, adapterMachineId) => props.api.getPiSessions(cwd ?? null, adapterMachineId ?? null),
-        importLocalSessions: (_flavor, payload) => props.api.importPiSessions(payload)
+        getLocalSessions: (flavor, cwd, adapterMachineId) => flavor === 'omp'
+            ? props.api.getOmpSessions(cwd ?? null, adapterMachineId ?? null)
+            : props.api.getPiSessions(cwd ?? null, adapterMachineId ?? null),
+        importLocalSessions: (flavor, payload) => flavor === 'omp'
+            ? props.api.importOmpSessions(payload)
+            : props.api.importPiSessions(payload)
     }), [props.api])
-    const piImport = useLocalSessionImport({
+    const piLocalImport = useLocalSessionImport({
         api: piImportApiAdapter,
         flavor: 'pi',
         directory,
         machineId,
         auto: false
     })
-    const [selectedPiImportSessionId, setSelectedPiImportSessionId] = useState<string | null>(null)
+    const ompLocalImport = useLocalSessionImport({
+        api: piImportApiAdapter,
+        flavor: 'omp',
+        directory,
+        machineId,
+        auto: false
+    })
+    const piImport = piImportFlavor === 'omp' ? ompLocalImport : piLocalImport
+    const [piImportSelection, setPiImportSelection] = useState<{ flavor: 'pi' | 'omp'; id: string } | null>(null)
+    const selectedPiImportSessionId = piImportSelection?.flavor === piImportFlavor ? piImportSelection.id : null
     const [isImportingPiSession, setIsImportingPiSession] = useState(false)
     const [isBulkImportingPiSessions, setIsBulkImportingPiSessions] = useState(false)
-    const [isPiImportDialogOpen, setIsPiImportDialogOpen] = useState(false)
+    const [piImportDialogFlavor, setPiImportDialogFlavor] = useState<'pi' | 'omp' | null>(null)
     const opencodeImportApiAdapter = useMemo<LocalSessionImportApi>(() => ({
         getLocalSessions: (_flavor, cwd, adapterMachineId) => props.api.getOpencodeSessions(cwd ?? null, adapterMachineId ?? null),
         importLocalSessions: (_flavor, payload) => props.api.importOpencodeSessions(payload)
@@ -275,6 +292,7 @@ export function NewSession(props: {
         setGrokPermissionMode('default')
         setNativePermissionMode(resolvePermissionModeForFlavor('default', agent))
         setServiceTier('standard')
+        setOmpServiceTier(undefined)
         setCollaborationMode('default')
         setCopilotAgentMode('interactive')
         if (agent !== 'cursor') {
@@ -346,6 +364,7 @@ export function NewSession(props: {
             draft.agent === 'dsh' && draft.model !== 'auto' ? draft.model : null
         )
         setServiceTier(draft.serviceTier)
+        setOmpServiceTier(draft.ompServiceTier)
         setCollaborationMode(draft.collaborationMode)
         setCopilotAgentMode(draft.copilotAgentMode)
         setYoloMode(draft.yoloMode)
@@ -895,7 +914,8 @@ export function NewSession(props: {
     const piModelsState = usePiModelsForMachine({
         api: props.api,
         machineId,
-        enabled: agent === 'pi' && Boolean(machineId)
+        flavor: piRpcFlavor,
+        enabled: Boolean(piRpcFlavor && machineId)
     })
     const claudeModelsState = useClaudeModels({
         api: props.api,
@@ -943,7 +963,7 @@ export function NewSession(props: {
         ]
     }, [piModelsState.availableModels])
     const piSelectedModel = useMemo(() => {
-        if (agent !== 'pi' || model === 'auto') return null
+        if (!piRpcFlavor || model === 'auto') return null
         const slash = model.indexOf('/')
         if (slash > 0) {
             const provider = model.slice(0, slash)
@@ -953,13 +973,17 @@ export function NewSession(props: {
             ) ?? null
         }
         return piModelsState.availableModels.find((candidate) => candidate.modelId === model) ?? null
-    }, [agent, model, piModelsState.availableModels])
+    }, [piRpcFlavor, model, piModelsState.availableModels])
+    const showOmpFastMode = agent === 'omp'
+        && !piModelsState.error
+        && piSelectedModel?.fastModeSupported === true
+        && model === `${piSelectedModel.provider}/${piSelectedModel.modelId}`
     useEffect(() => {
         // A non-reasoning Pi model must not carry a stale launch effort (the
         // CLI would reject it and fall back to Pi's default), and a level the
         // selected model's thinkingLevelMap marks unsupported must not survive
         // a model switch (mirrors the HappyComposer effort reconciliation).
-        if (agent !== 'pi' || effort === 'auto') {
+        if (!piRpcFlavor || effort === 'auto') {
             return
         }
         if (piSelectedModel?.reasoning === false) {
@@ -985,14 +1009,14 @@ export function NewSession(props: {
         ) {
             setEffort('auto')
         }
-    }, [agent, model, piSelectedModel, piModelsState.error, effort])
+    }, [piRpcFlavor, model, piSelectedModel, piModelsState.error, effort])
     useEffect(() => {
         // Reconcile a restored Pi selection with the live machine catalog
         // (mirrors the Codex/Grok/Copilot validation effects). A model that
         // left the catalog must not stay in state: the native select would
         // visually fall back to Default while Create still sends the stale id.
         if (
-            agent !== 'pi'
+            !piRpcFlavor
             || piModelsState.isLoading
             || piModelsState.error
             || model === 'auto'
@@ -1003,7 +1027,7 @@ export function NewSession(props: {
             setModel('auto')
             setEffort('auto')
         }
-    }, [agent, model, piModelOptions, piModelsState.error, piModelsState.isLoading])
+    }, [piRpcFlavor, model, piModelOptions, piModelsState.error, piModelsState.isLoading])
     useEffect(() => {
         if (preserveRestoredDraftRef.current) {
             return
@@ -1156,6 +1180,7 @@ export function NewSession(props: {
         setEffort(preferred.effort)
         setModelReasoningEffort(preferred.modelReasoningEffort)
         setServiceTier(agent === 'codex' ? preferred.serviceTier ?? 'standard' : 'standard')
+        setOmpServiceTier(agent === 'omp' ? preferred.serviceTier : undefined)
         if (usesSharedPermissionMode) {
             setNativePermissionMode(preferred.permissionMode ?? resolvePermissionModeForFlavor('default', agent))
         }
@@ -1365,15 +1390,17 @@ export function NewSession(props: {
     // Keep the inline selection consistent with the loaded session list:
     // a refresh that drops or errors clears the stale pick.
     useEffect(() => {
-        setSelectedPiImportSessionId((current) => current && piImport.sessions.some((session) => session.id === current) ? current : null)
-    }, [piImport.sessions])
+        setPiImportSelection((current) => current?.flavor === piImportFlavor
+            && !piImport.sessions.some((session) => session.id === current.id) ? null : current)
+    }, [piImportFlavor, piImport.sessions])
 
     const formatPiImportError = useCallback((code?: string, message?: string): string => {
-        if (code === 'transcript_diverged') return t('piImport.error.diverged')
-        if (code === 'already_in_hapi') return t('piImport.error.alreadyImported')
-        if (code === 'session_active') return t('piImport.error.active')
-        return message?.trim() || t('piImport.failed.body')
-    }, [t])
+        const labels = { agent: piImportLabel }
+        if (code === 'transcript_diverged') return t('piImport.error.diverged', labels)
+        if (code === 'already_in_hapi') return t('piImport.error.alreadyImported', labels)
+        if (code === 'session_active') return t('piImport.error.active', labels)
+        return message?.trim() || t('piImport.failed.body', labels)
+    }, [piImportLabel, t])
 
     // Keep the inline selection consistent with the loaded session list:
     // a refresh that drops or errors clears the stale pick.
@@ -1599,7 +1626,7 @@ export function NewSession(props: {
         if (isBulkImportingPiSessions || piImport.isLoading) return
         setIsBulkImportingPiSessions(true)
         try {
-            const result = await props.api.importPiSessions({
+            const result = await piImportApiAdapter.importLocalSessions(piImportFlavor, {
                 sessionIds,
                 cwd: trimmedDirectory || null,
                 machineId: piImport.machineId ?? machineId
@@ -1608,8 +1635,8 @@ export function NewSession(props: {
             const failed = result.results.filter((item) => item.error)
             if (importedCount > 0) {
                 addToast({
-                    title: t('piImport.success.title'),
-                    body: t('piImport.success.body', { n: importedCount }),
+                    title: t('piImport.success.title', { agent: piImportLabel }),
+                    body: t('piImport.success.body', { agent: piImportLabel, n: importedCount }),
                     sessionId: '',
                     url: ''
                 })
@@ -1619,7 +1646,7 @@ export function NewSession(props: {
             if (failed.length > 0) {
                 const first = failed[0]!.error!
                 addToast({
-                    title: t('piImport.failed.title'),
+                    title: t('piImport.failed.title', { agent: piImportLabel }),
                     body: t('piImport.failed.partial', {
                         failed: failed.length,
                         reason: formatPiImportError(first.code, first.message)
@@ -1629,12 +1656,12 @@ export function NewSession(props: {
                 })
                 return
             }
-            setIsPiImportDialogOpen(false)
-            setSelectedPiImportSessionId(null)
+            setPiImportDialogFlavor(null)
+            setPiImportSelection(null)
         } catch (importError) {
             addToast({
-                title: t('piImport.failed.title'),
-                body: apiErrorMessage(importError, t('piImport.failed.body')),
+                title: t('piImport.failed.title', { agent: piImportLabel }),
+                body: apiErrorMessage(importError, t('piImport.failed.body', { agent: piImportLabel })),
                 sessionId: '',
                 url: ''
             })
@@ -1649,7 +1676,9 @@ export function NewSession(props: {
         piImport.isLoading,
         piImport.machineId,
         piImport.refresh,
-        props.api,
+        piImportApiAdapter,
+        piImportFlavor,
+        piImportLabel,
         refetchSessions,
         t,
         trimmedDirectory
@@ -1793,11 +1822,12 @@ export function NewSession(props: {
     )
     // Pi history import reopens the native session as-is; the launch-only
     // model/effort controls would silently not apply, so hide them.
-    const showPiLaunchConfig = agent !== 'pi' || !selectedPiImportSession
+    const showPiLaunchConfig = !piRpcFlavor || !selectedPiImportSession
 
     const handleAgentChange = useCallback((newAgent: AgentType) => {
         preserveRestoredDraftRef.current = false
         editedAgentRef.current = true
+        setPiImportDialogFlavor(null)
         setAgent(newAgent)
     }, [])
 
@@ -1809,7 +1839,7 @@ export function NewSession(props: {
         setSelectedCodexImportSessionId(null)
         setCodexImportSessions([])
         setCodexImportMachineId(null)
-        setSelectedPiImportSessionId(null)
+        setPiImportSelection(null)
         setSelectedOpencodeImportSessionId(null)
         setSelectedClaudeImportSessionId(null)
         const paths = getRecentPaths(newMachineId)
@@ -1869,6 +1899,7 @@ export function NewSession(props: {
             effort,
             modelReasoningEffort,
             serviceTier,
+            ompServiceTier,
             collaborationMode,
             copilotAgentMode,
             yoloMode,
@@ -1890,6 +1921,7 @@ export function NewSession(props: {
         effort,
         modelReasoningEffort,
         serviceTier,
+        ompServiceTier,
         collaborationMode,
         copilotAgentMode,
         yoloMode,
@@ -1908,9 +1940,9 @@ export function NewSession(props: {
     }, [])
 
     const handleSelectPiImportSession = useCallback((session: LocalSessionListItem) => {
-        setSelectedPiImportSessionId(session.id)
+        setPiImportSelection({ flavor: piImportFlavor, id: session.id })
         if (session.cwd?.trim()) setDirectory(session.cwd.trim())
-    }, [])
+    }, [piImportFlavor])
 
     const handleSelectOpencodeImportSession = useCallback((session: LocalSessionListItem) => {
         setSelectedOpencodeImportSessionId(session.id)
@@ -2027,7 +2059,7 @@ export function NewSession(props: {
                         : agent === 'cursor'
                         ? (model === 'auto' || !model ? 'auto' : model)
                         : (model !== 'auto' ? model : undefined)
-            const resolvedEffort = (agent === 'claude' || agent === 'grok' || agent === 'pi'
+            const resolvedEffort = (agent === 'claude' || agent === 'grok' || piRpcFlavor
                 || (agent === 'agy' && agySelectedModel !== null
                     && (!agySelectedChoice || agySelectedChoice.supportedEfforts.some((level) => level === effort)))) && effort !== 'auto'
                 ? effort
@@ -2035,6 +2067,7 @@ export function NewSession(props: {
             const resolvedModelReasoningEffort = (agent === 'codex' || agent === 'opencode') && modelReasoningEffort !== 'default'
                 ? modelReasoningEffort
                 : undefined
+            const resolvedServiceTier = showCodexFastMode ? serviceTier : showOmpFastMode ? ompServiceTier : undefined
             const preferredLaunchSettings = {
                 model: agent === 'agy'
                     ? (agySelectedModel ?? 'auto')
@@ -2046,12 +2079,9 @@ export function NewSession(props: {
                 cursorSelectedBase,
                 effort,
                 modelReasoningEffort,
-                ...(agent === 'codex' && showCodexFastMode ? { serviceTier } : {}),
+                ...(resolvedServiceTier !== undefined ? { serviceTier: resolvedServiceTier } : {}),
                 ...(usesSharedPermissionMode ? { permissionMode: nativePermissionMode } : {})
             }
-            const resolvedServiceTier = agent === 'codex' && showCodexFastMode
-                ? serviceTier
-                : undefined
             const resolvedCollaborationMode = agent === 'codex' && collaborationMode !== 'default'
                 ? collaborationMode
                 : undefined
@@ -2096,21 +2126,23 @@ export function NewSession(props: {
                 return
             }
 
-            if (agent === 'pi' && selectedPiImportSession) {
+            if (piRpcFlavor && selectedPiImportSession) {
                 setIsImportingPiSession(true)
-                const result = await props.api.importPiSessions({
+                const result = await piImportApiAdapter.importLocalSessions(piRpcFlavor, {
                     sessionIds: [selectedPiImportSession.id],
                     cwd: selectedPiImportSession.cwd ?? trimmedDirectory,
                     machineId: piImport.machineId ?? machineId
                 })
-                const imported = result.results.find((item) => item.piSessionId === selectedPiImportSession.id)
+                const imported = result.results.find((item) => (
+                    piRpcFlavor === 'omp' ? item.sessionId : item.piSessionId
+                ) === selectedPiImportSession.id)
                 if (imported?.error) {
                     setIsImportingPiSession(false)
                     haptic.notification('error')
                     setError(formatPiImportError(imported.error.code, imported.error.message))
                     return
                 }
-                if (!imported?.hapiSessionId) throw new Error(result.error || t('piImport.failed.body'))
+                if (!imported?.hapiSessionId) throw new Error(result.error || t('piImport.failed.body', { agent: piImportLabel }))
                 const reopened = await props.api.reopenSession(imported.hapiSessionId)
                 haptic.notification('success')
                 savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
@@ -2266,7 +2298,7 @@ export function NewSession(props: {
                 deferredDirectoryExists === undefined
                 || (deferredDirectoryExists === true && kimiModelsState.isLoading)
             ))
-        || (agent === 'pi'
+        || (Boolean(piRpcFlavor)
             && model !== 'auto'
             && piModelsState.isLoading)
     const fastModeSelectionPending = agent === 'codex'
@@ -2363,17 +2395,18 @@ export function NewSession(props: {
                     onClear={() => setSelectedCodexImportSessionId(null)}
                 />
             ) : null}
-            {agent === 'pi' ? (
+            {piRpcFlavor ? (
                 <PiImportActions
+                    flavor={piRpcFlavor}
                     selectedSession={selectedPiImportSession}
                     isLoading={piImport.isLoading}
                     isDisabled={isFormDisabled}
                     error={piImport.error}
                     onChooseHistory={() => {
-                        setIsPiImportDialogOpen(true)
+                        setPiImportDialogFlavor(piRpcFlavor)
                         void piImport.refresh()
                     }}
-                    onClear={() => setSelectedPiImportSessionId(null)}
+                    onClear={() => setPiImportSelection(null)}
                 />
             ) : null}
             {agent === 'opencode' ? (
@@ -2510,7 +2543,7 @@ export function NewSession(props: {
                                         ? copilotModelOptions
                                         : agent === 'kimi'
                                             ? kimiModelOptions
-                                            : agent === 'pi'
+                                            : piRpcFlavor
                                                 ? (showPiLaunchConfig ? piModelOptions : undefined)
                                         : claudeModelOptions
                         }
@@ -2520,13 +2553,13 @@ export function NewSession(props: {
                             || (agent === 'grok' && Boolean(grokModelsState.error))
                             || (agent === 'copilot' && Boolean(copilotModelsState.error))
                             || (agent === 'kimi' && Boolean(kimiModelsState.error))
-                            || (agent === 'pi' && Boolean(piModelsState.error))
+                            || (Boolean(piRpcFlavor) && Boolean(piModelsState.error))
                         }
                         isLoading={(agent === 'codex' && codexModelsState.isLoading)
                             || (agent === 'grok' && grokModelsState.isLoading)
                             || (agent === 'copilot' && copilotModelsState.isLoading)
                             || (agent === 'kimi' && kimiModelsState.isLoading)
-                            || (agent === 'pi' && piModelsState.isLoading)}
+                            || (Boolean(piRpcFlavor) && piModelsState.isLoading)}
                         error={agent === 'codex' && codexModelsState.error
                             ? `${t('newSession.model.loadFailed')}: ${codexModelsState.error}`
                             : agent === 'grok' && grokModelsState.error
@@ -2535,7 +2568,7 @@ export function NewSession(props: {
                                     ? `${t('newSession.model.loadFailed')}: ${copilotModelsState.error}`
                                     : agent === 'kimi' && kimiModelsState.error
                                         ? `${t('newSession.model.loadFailed')}: ${kimiModelsState.error}`
-                                        : agent === 'pi' && piModelsState.error
+                                        : piRpcFlavor && piModelsState.error
                                             ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
                                     : null}
                         onModelChange={(value) => {
@@ -2558,7 +2591,7 @@ export function NewSession(props: {
                     claudeOptions={claudeEffortOptions}
                     codexReasoningOptions={agent === 'codex' ? codexReasoningEffortOptions : undefined}
                     opencodeVariantOptions={agent === 'opencode' ? opencodeVariantOptions : undefined}
-                    piSelectedModel={agent === 'pi' ? piSelectedModel : null}
+                    piSelectedModel={piSelectedModel}
                 />
             ) : null}
             <PermissionField
@@ -2594,10 +2627,11 @@ export function NewSession(props: {
                 onChange={setCopilotAgentMode}
             />
             <FastModeSelector
-                visible={showCodexFastMode}
-                value={serviceTier}
+                visible={showCodexFastMode || (showPiLaunchConfig && showOmpFastMode)}
+                value={agent === 'omp' ? ompServiceTier : serviceTier}
+                allowDefault={agent === 'omp'}
                 isDisabled={isFormDisabled}
-                onChange={setServiceTier}
+                onChange={agent === 'omp' ? setOmpServiceTier : (value) => setServiceTier(value ?? 'standard')}
             />
 
             {(error ?? spawnError) ? (
@@ -2639,8 +2673,9 @@ export function NewSession(props: {
                 isLoading={isLoadingCodexImportSessions}
             />
             <PiSessionImportDialog
-                isOpen={isPiImportDialogOpen}
-                onClose={() => setIsPiImportDialogOpen(false)}
+                flavor={piImportFlavor}
+                isOpen={piImportDialogFlavor !== null && piImportDialogFlavor === piRpcFlavor}
+                onClose={() => setPiImportDialogFlavor(null)}
                 sessions={piImport.sessions}
                 currentSessionId={selectedPiImportSessionId}
                 currentWorkDirectory={trimmedDirectory}
@@ -2649,7 +2684,7 @@ export function NewSession(props: {
                         const session = piImport.sessions.find((candidate) => candidate.id === sessionIds[0])
                         if (session) {
                             handleSelectPiImportSession(session)
-                            setIsPiImportDialogOpen(false)
+                            setPiImportDialogFlavor(null)
                         }
                         return
                     }
