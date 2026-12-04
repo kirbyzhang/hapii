@@ -1,1 +1,1 @@
-export const APP_VERSION = '0.36.7-hapii.3'
+export const APP_VERSION = '0.37.1-hapii.1'

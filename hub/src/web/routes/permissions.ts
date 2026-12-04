@@ -2,7 +2,7 @@ import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { PermissionInvalidAnswersError, PermissionRequestNotFoundError } from '../../sync/rpcGateway'
+import { PermissionInvalidAnswersError, PermissionRequestNotFoundError, PermissionResponseRejectedError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
@@ -74,6 +74,9 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
             if (error instanceof PermissionInvalidAnswersError) {
                 return c.json({ error: error.message }, 422)
             }
+            if (error instanceof PermissionResponseRejectedError) {
+                return c.json({ error: error.message }, 502)
+            }
             throw error
         }
         return c.json({ ok: true })
@@ -109,6 +112,9 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
         } catch (error) {
             if (error instanceof PermissionRequestNotFoundError) {
                 return c.json({ error: error.message }, 409)
+            }
+            if (error instanceof PermissionResponseRejectedError) {
+                return c.json({ error: error.message }, 502)
             }
             throw error
         }
