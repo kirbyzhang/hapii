@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { currentRequestEntries } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { AgentState } from '@/types/api'
 import type { ChatToolCall } from '@/chat/types'
 import { RequestUserInputFooter } from '@/components/ToolCard/RequestUserInputFooter'
-import { isAsyncRequestUserInput, parseRequestUserInputInput } from '@/components/ToolCard/requestUserInput'
+import { isDedicatedRequestUserInput, parseRequestUserInputInput, shouldShowInQuestionsPanel } from '@/components/ToolCard/requestUserInput'
+import { getChatPendingRequestEntries } from '@/lib/pendingRequests'
 import { useTranslation } from '@/lib/use-translation'
 
 /** Read current requests independently of transcript pagination. */
@@ -20,15 +20,18 @@ export function AsyncQuestionsPanel(props: {
     onTargetConsumed?: () => void
 }) {
     const { t } = useTranslation()
-    const [expanded, setExpanded] = useState(false)
+    const [expansion, setExpansion] = useState<{ open: boolean; requestKey: string | null }>()
     const [highlightedRequestId, setHighlightedRequestId] = useState<string | null>(null)
     const contentId = useId()
     const requestRefs = useRef(new Map<string, HTMLDetailsElement>())
     const highlightTimerRef = useRef<number | null>(null)
-    const requests = currentRequestEntries({ requests: props.requests }, props.lastUserMessageAt)
-        .filter(([, request]) => isAsyncRequestUserInput(request.tool, request.arguments))
+    const requests = getChatPendingRequestEntries({ requests: props.requests }, props.lastUserMessageAt)
+        .filter(([, request]) => shouldShowInQuestionsPanel(request.tool, request.arguments))
         .sort(([aId, a], [bId, b]) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || aId.localeCompare(bId))
     const requestIds = requests.map(([id]) => id).join('\u0000')
+    const latestDedicatedRequest = requests.filter(([, request]) => isDedicatedRequestUserInput(request.tool, request.arguments)).at(-1)
+    const dedicatedRequestKey = latestDedicatedRequest ? `${props.sessionId}:${latestDedicatedRequest[0]}` : null
+    const expanded = expansion?.requestKey === dedicatedRequestKey ? expansion.open : dedicatedRequestKey !== null
 
     useEffect(() => () => {
         if (highlightTimerRef.current !== null) {
@@ -39,7 +42,7 @@ export function AsyncQuestionsPanel(props: {
     useEffect(() => {
         const targetRequestId = props.targetRequestId
         if (!targetRequestId || !requests.some(([id]) => id === targetRequestId)) return
-        setExpanded(true)
+        setExpansion({ open: true, requestKey: dedicatedRequestKey })
         setHighlightedRequestId(targetRequestId)
         const openTimer = window.setTimeout(() => {
             const target = requestRefs.current.get(targetRequestId)
@@ -59,7 +62,7 @@ export function AsyncQuestionsPanel(props: {
         return () => {
             window.clearTimeout(openTimer)
         }
-    }, [props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds])
+    }, [props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds, dedicatedRequestKey])
 
     if (requests.length === 0) return null
 
@@ -70,7 +73,7 @@ export function AsyncQuestionsPanel(props: {
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                 aria-expanded={expanded}
                 aria-controls={contentId}
-                onClick={() => setExpanded((value) => !value)}
+                onClick={() => setExpansion({ open: !expanded, requestKey: dedicatedRequestKey })}
             >
                 <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
                 <span className="min-w-0 flex-1 font-medium">{t('chat.asyncQuestions.title')}</span>
@@ -78,7 +81,7 @@ export function AsyncQuestionsPanel(props: {
             </button>
             {/* Keep forms mounted so collapsing never discards a draft. */}
             <div id={contentId} hidden={!expanded} className="max-h-[35dvh] overflow-y-auto overscroll-contain px-3 pb-3">
-                <p className="text-xs text-[var(--app-hint)]">{t('chat.asyncQuestions.hint')}</p>
+                {!latestDedicatedRequest ? <p className="text-xs text-[var(--app-hint)]">{t('chat.asyncQuestions.hint')}</p> : null}
                 {requests.map(([id, request]) => {
                     const tool: ChatToolCall = {
                         id,
@@ -102,6 +105,7 @@ export function AsyncQuestionsPanel(props: {
                                 else requestRefs.current.delete(id)
                             }}
                             data-pending-request-id={id}
+                            open={isDedicatedRequestUserInput(request.tool, request.arguments)}
                             tabIndex={-1}
                             className={`mt-2 rounded-lg border p-2 outline-none transition-shadow ${highlightedRequestId === id
                                 ? 'border-[#FF9500] ring-2 ring-[#FF9500]/40'

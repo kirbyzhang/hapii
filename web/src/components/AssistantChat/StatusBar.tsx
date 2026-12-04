@@ -1,5 +1,4 @@
 import {
-    currentRequestEntries,
     getCodexCollaborationModeLabel,
     getCopilotAgentModeLabel,
     getPermissionModeLabel,
@@ -23,6 +22,7 @@ import { AgentQuotaStatus } from './AgentQuotaStatus'
 import { useTranslation } from '@/lib/use-translation'
 import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import {
+    getChatPendingRequestEntries,
     getPendingRequestDetail,
     getPendingRequestEntries,
     getPendingRequestStatusText,
@@ -285,7 +285,7 @@ export function StatusBar(props: {
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
     const [pendingMenuOpen, setPendingMenuOpen] = useState(false)
     const pendingRequests = useMemo(
-        () => getPendingRequestEntries(Object.fromEntries(currentRequestEntries(props.agentState, props.lastUserMessageAt))),
+        () => getPendingRequestEntries(Object.fromEntries(getChatPendingRequestEntries(props.agentState, props.lastUserMessageAt))),
         [props.agentState, props.lastUserMessageAt]
     )
     const connectionStatus = useMemo(

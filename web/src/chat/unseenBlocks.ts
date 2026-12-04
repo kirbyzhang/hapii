@@ -71,9 +71,11 @@ function countRenderedRowsAfter(blocks: readonly VisibleChatBlock[], anchor: num
     let rows = 0
     let previousRole = visibleBlockRole(blocks[anchor])
     for (let index = anchor + 1; index < blocks.length; index += 1) {
-        const role = visibleBlockRole(blocks[index])
-        // A new row starts unless this block joins the assistant card above it.
-        if (role !== 'assistant' || previousRole !== 'assistant') {
+        const block = blocks[index]
+        const role = visibleBlockRole(block)
+        const boundaryOnly = block.kind === 'agent-event' && block.boundaryOnly
+        // Invisible boundaries split assistant cards without adding a row.
+        if (!boundaryOnly && (role !== 'assistant' || previousRole !== 'assistant')) {
             rows += 1
         }
         previousRole = role

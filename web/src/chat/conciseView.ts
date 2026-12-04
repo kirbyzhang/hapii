@@ -1,5 +1,5 @@
-import type { AgentEvent, ChatBlock, ToolCallBlock } from '@/chat/types'
-import { isInteractiveToolBlock } from '@/chat/toolGroups'
+import type { AgentEvent, AgentEventBlock, ChatBlock, ToolCallBlock } from '@/chat/types'
+import { isInteractiveToolBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner } from '@/chat/responseGroups'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 
@@ -67,7 +67,7 @@ function preserveRoundSummaries(round: readonly ChatBlock[], output: ChatBlock[]
     }
 }
 
-function filterRound(round: readonly ChatBlock[], output: ChatBlock[]): void {
+function filterRound(round: readonly ChatBlock[], output: ChatBlock[], showProgress: boolean): void {
     // Agent text after the round's last tool call or reasoning is the reply;
     // text before it is narration of the work in progress.
     let lastWorkIndex = -1
@@ -80,21 +80,34 @@ function filterRound(round: readonly ChatBlock[], output: ChatBlock[]): void {
     }
 
     const outputStart = output.length
+    let pendingBoundary: AgentEventBlock | null = null
+    const keep = (block: ChatBlock) => {
+        // Hiding an event must not join separate canonical responses: that
+        // would merge their source IDs, summaries, and conversation fork points.
+        if (pendingBoundary && output.length > outputStart
+            && visibleBlockRole(output[output.length - 1]) === 'assistant'
+            && visibleBlockRole(block) === 'assistant') {
+            output.push({ ...pendingBoundary, boundaryOnly: true })
+        }
+        pendingBoundary = null
+        output.push(block)
+    }
     round.forEach((block, index) => {
         switch (block.kind) {
             case 'agent-text':
-                if (index > lastWorkIndex) output.push(block)
+                if (showProgress || index > lastWorkIndex) keep(block)
                 return
             case 'agent-reasoning':
                 return
             case 'tool-call':
-                if (isConciseVisibleTool(block)) output.push(block)
+                if (isConciseVisibleTool(block)) keep(block)
                 return
             case 'agent-event':
-                if (isConciseVisibleEvent(block.event)) output.push(block)
+                if (isConciseVisibleEvent(block.event)) keep(block)
+                else if (showProgress) pendingBoundary = block
                 return
             default:
-                output.push(block)
+                keep(block)
         }
     })
     preserveRoundSummaries(round, output, outputStart)
@@ -109,21 +122,26 @@ function filterRound(round: readonly ChatBlock[], output: ChatBlock[]): void {
  * A round is everything between two user inputs; while a round is still
  * running, its latest trailing text reads as live progress and is replaced
  * once the agent moves on to the next tool call.
+ * With showProgress (verbose view), keep all agent text across tool calls
+ * while applying the same rules to tools, reasoning, and status events.
  */
-export function filterConciseChatBlocks(blocks: readonly ChatBlock[]): ChatBlock[] {
+export function filterConciseChatBlocks(
+    blocks: readonly ChatBlock[],
+    options: { showProgress?: boolean } = {}
+): ChatBlock[] {
     const output: ChatBlock[] = []
     let round: ChatBlock[] = []
 
     for (const block of blocks) {
         if (isUserRoundBoundary(block)) {
-            filterRound(round, output)
+            filterRound(round, output, options.showProgress ?? false)
             round = []
             output.push(block)
             continue
         }
         round.push(block)
     }
-    filterRound(round, output)
+    filterRound(round, output, options.showProgress ?? false)
 
     return output
 }

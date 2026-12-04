@@ -4,10 +4,11 @@ import { I18nProvider } from '@/lib/i18n-context'
 import type { AgentState } from '@/types/api'
 import { StatusBar } from './StatusBar'
 
-function renderStatus(requests: AgentState['requests'], onClick = vi.fn()) {
+function renderStatus(requests: AgentState['requests'], lastUserMessageAt?: number) {
+    const onClick = vi.fn()
     render(
         <I18nProvider>
-            <StatusBar active thinking={false} agentState={{ requests }} onPendingRequestClick={onClick} />
+            <StatusBar active thinking={false} agentState={{ requests }} lastUserMessageAt={lastUserMessageAt} onPendingRequestClick={onClick} />
         </I18nProvider>
     )
     return onClick
@@ -21,6 +22,15 @@ describe('StatusBar pending requests', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Awaiting your answer' }))
         expect(onClick).toHaveBeenCalledExactlyOnceWith('question')
         expect(screen.getByText('Awaiting your answer')).toHaveClass('text-[var(--app-badge-warning-text)]')
+    })
+
+    it('locates the active OMP form after a later message supersedes other prompts', () => {
+        const onClick = renderStatus({
+            omp: { tool: 'request_user_input', arguments: { presentation: 'questions-panel' }, createdAt: 1 },
+            codex: { tool: 'request_user_input', arguments: { isBlocking: false }, createdAt: 2 }
+        }, 3)
+        fireEvent.click(screen.getByRole('button', { name: 'Awaiting your answer' }))
+        expect(onClick).toHaveBeenCalledExactlyOnceWith('omp')
     })
 
     it('labels Cursor questions as awaiting an answer', () => {

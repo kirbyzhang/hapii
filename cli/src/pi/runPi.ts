@@ -259,7 +259,7 @@ export async function runPi(opts: {
             enableChangeTitle: false,
             enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
-    const transportArgs = ['--mode', 'rpc', '--extension', extensionPath];
+    const transportArgs = ['--mode', backend === 'omp' ? 'rpc-ui' : 'rpc', '--extension', extensionPath];
     if (backend === 'omp') {
         transportArgs.push('--allow-home', `--config=${ompConfig}`);
         if (opts.resumeSessionId) transportArgs.push(`--resume=${opts.resumeSessionId}`);

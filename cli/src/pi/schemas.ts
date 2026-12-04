@@ -123,6 +123,10 @@ export const PiExtensionUiRequestSchema = z.discriminatedUnion('method', [
         prefill: z.string().optional(),
     }),
     PiExtensionUiRequestBaseSchema.extend({
+        method: z.literal('form'),
+        html: z.string(),
+    }),
+    PiExtensionUiRequestBaseSchema.extend({
         method: z.literal('notify'),
         message: z.string(),
         notifyType: z.enum(['info', 'warning', 'error']).optional(),

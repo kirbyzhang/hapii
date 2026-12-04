@@ -16,9 +16,11 @@ export type RequestUserInputQuestion = {
     multiple: boolean
     isOther: boolean
     options: RequestUserInputOption[]
+    selected?: string[]
     placeholder?: string
     prefill?: string
     inputType?: 'editor'
+    preserveTextWhitespace?: true
 }
 
 export type RequestUserInputQuestionAnswer = {
@@ -47,6 +49,14 @@ export function isAsyncRequestUserInput(toolName: string, input: unknown): boole
     return isRequestUserInputToolName(toolName) && isObject(input) && input.isBlocking === false
 }
 
+export function isDedicatedRequestUserInput(toolName: string, input: unknown): boolean {
+    return isRequestUserInputToolName(toolName) && isObject(input) && input.presentation === 'questions-panel'
+}
+
+export function shouldShowInQuestionsPanel(toolName: string, input: unknown): boolean {
+    return isAsyncRequestUserInput(toolName, input) || isDedicatedRequestUserInput(toolName, input)
+}
+
 export function openRequestUserInputUrl(url: string): boolean {
     const opened = window.open('about:blank', '_blank')
     if (!opened) return false
@@ -63,8 +73,9 @@ export function openRequestUserInputUrl(url: string): boolean {
 export function parseRequestUserInputInput(input: unknown): ParsedRequestUserInput {
     if (!isObject(input)) return { questions: [], url: null }
 
+    const dedicated = input.presentation === 'questions-panel'
     let url: string | null = null
-    if (typeof input.url === 'string') {
+    if (!dedicated && typeof input.url === 'string') {
         try {
             const parsed = new URL(input.url)
             if (parsed.protocol === 'https:' || parsed.protocol === 'http:') url = parsed.toString()
@@ -96,16 +107,21 @@ export function parseRequestUserInputInput(input: unknown): ParsedRequestUserInp
             options.push({ label, description })
         }
 
+        const multiple = raw.multiple === true
+        const preselected: unknown[] = dedicated && Array.isArray(raw.selected) ? raw.selected : []
+        const selected = options.filter((option) => preselected.includes(option.label)).map((option) => option.label)
         questions.push({
             id,
             question,
             required: raw.required !== false,
-            multiple: raw.multiple === true,
+            multiple,
             isOther: raw.isOther === true,
             options,
+            ...(selected.length > 0 ? { selected: multiple ? selected : selected.slice(0, 1) } : {}),
             ...(typeof raw.placeholder === 'string' ? { placeholder: raw.placeholder } : {}),
             ...(typeof raw.prefill === 'string' ? { prefill: raw.prefill } : {}),
-            ...(raw.inputType === 'editor' ? { inputType: 'editor' as const } : {})
+            ...(raw.inputType === 'editor' ? { inputType: 'editor' as const } : {}),
+            ...(dedicated && options.length === 0 ? { preserveTextWhitespace: true as const } : {})
         })
     }
 
@@ -121,10 +137,16 @@ export function requestUserInputOptions(question: RequestUserInputQuestion): Req
 export function selectRequestUserInputOption(
     question: RequestUserInputQuestion,
     selected: string[],
-    option: RequestUserInputOption
+    option: RequestUserInputOption,
+    isDedicated = false
 ): string[] {
-    if (option.isOther || !question.multiple) return [option.label]
-    const current = question.isOther ? selected.filter((value) => value !== REQUEST_USER_INPUT_OTHER) : selected
+    if (!question.multiple) {
+        return isDedicated && !question.required && selected.includes(option.label) ? [] : [option.label]
+    }
+    if (option.isOther && !isDedicated) return [option.label]
+    const current = question.isOther && !isDedicated
+        ? selected.filter((value) => value !== REQUEST_USER_INPUT_OTHER)
+        : selected
     return current.includes(option.label)
         ? current.filter((value) => value !== option.label)
         : [...current, option.label]
@@ -146,14 +168,18 @@ export function isRequestUserInputUrlConfirmed(
 
 export function isRequestUserInputQuestionAnswered(
     question: RequestUserInputQuestion,
-    answer: RequestUserInputQuestionAnswer | undefined
+    answer: RequestUserInputQuestionAnswer | undefined,
+    isDedicated = false
 ): boolean {
+    if (isDedicated && question.isOther && answer?.selected.includes(REQUEST_USER_INPUT_OTHER)) {
+        return answer.userNote.trim().length > 0
+    }
     if (!question.required) return true
     if (!answer) return false
     if (question.options.length > 0) {
         return answer.selected.length > 0
     }
-    if (question.inputType === 'editor') return true
+    if (question.inputType === 'editor' && !isDedicated) return true
     return answer.userNote.trim().length > 0
 }
 
@@ -176,6 +202,10 @@ export function extractRequestUserInputQuestionsInfo(input: unknown): RequestUse
     return questions
 }
 
+function preservesTextWhitespace(question: RequestUserInputQuestion | undefined): boolean {
+    return question?.inputType === 'editor' || question?.preserveTextWhitespace === true
+}
+
 /**
  * Format answers for submission in the nested format expected by request_user_input
  * Format: { answers: { [id]: { answers: ["option", "user_note: note text"] } } }
@@ -192,9 +222,9 @@ export function formatRequestUserInputAnswers(
 
         answerArray.push(...answer.selected)
 
-        const isEditor = questionById.get(id)?.inputType === 'editor'
-        const note = isEditor ? answer.userNote : answer.userNote.trim()
-        if (isEditor || note.length > 0) {
+        const preserveText = preservesTextWhitespace(questionById.get(id))
+        const note = preserveText ? answer.userNote : answer.userNote.trim()
+        if (preserveText || note.length > 0) {
             answerArray.push(`user_note: ${note}`)
         }
 
@@ -245,7 +275,7 @@ export function parseRequestUserInputAnswers(
             }
             if (item.startsWith('user_note: ')) {
                 const note = item.slice('user_note: '.length)
-                userNote = question?.inputType === 'editor' ? note : note.trim()
+                userNote = preservesTextWhitespace(question) ? note : note.trim()
             } else {
                 // Trim to match option labels which are also trimmed
                 selected.push(item.trim())

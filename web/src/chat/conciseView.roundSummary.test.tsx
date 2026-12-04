@@ -45,8 +45,8 @@ function round(prefix: string, first: 'tool' | 'reasoning' | 'narration' = 'tool
             : [text(`${prefix}-narration`), tool(`${prefix}-tool`)]
     return [user(`${prefix}-user`), ...work, text(`${prefix}-final`), carrier(prefix, summary), event(`${prefix}-ready`, { type: 'ready' })]
 }
-function project(blocks: ChatBlock[], concise = true) {
-    const projected = concise ? filterConciseChatBlocks(blocks) : blocks
+function project(blocks: ChatBlock[], concise = true, showProgress = false) {
+    const projected = concise ? filterConciseChatBlocks(blocks, { showProgress }) : blocks
     const visible = buildVisibleChatBlocks(projected, { hasMoreMessages: false })
     const aggregates = aggregateResponseGroups(visible)
     const labels = [...aggregates.values()].map(meta => buildMessageMetadataLabels(meta))
@@ -66,6 +66,39 @@ function freeze(blocks: readonly ChatBlock[]): void {
 }
 
 describe('concise summary through reducer, reconcile, grouping and runtime metadata', () => {
+    it('keeps summaries and source IDs separate across hidden compaction in verbose view', () => {
+        const messages = [user('u'), text('progress'), carrier('before'),
+            event('compact', { type: 'compact-summary', summary: 'context' }),
+            text('reason', 'reasoning'), text('final'), carrier('after', { ...wireSummary, generation_ms: 3000 })]
+        const canonical = reconcileChatBlocks(reduceChatBlocks(messages, null).blocks, new Map()).blocks
+        const before = JSON.stringify(canonical)
+        freeze(canonical)
+        const verbose = project(canonical, true, true)
+        expect(verbose.labels.flat().filter(label => label.includes('tok/s')))
+            .toEqual(['Round: 9s · 2 turns · 20.0 tok/s', 'Round: 9s · 2 turns · 10.0 tok/s'])
+        const sourceIds = buildSourceMessageIdsByBlock(verbose.visible)
+        const texts = verbose.visible.filter(block => block.kind === 'agent-text')
+        expect(texts.map(block => sourceIds.get(block))).toEqual([['progress'], ['final']])
+        expect(verbose.projected.find(block => block.id === 'compact')).toMatchObject({ boundaryOnly: true })
+        expect(JSON.stringify(canonical)).toBe(before)
+    })
+
+    it.each(['tool', 'reasoning', 'narration'] as const)('preserves metadata and source IDs in verbose view with %s', first => {
+        const { canonical } = pipeline(round('verbose', first))
+        const before = JSON.stringify(canonical)
+        freeze(canonical)
+        const concise = project(canonical)
+        const verbose = project(canonical, true, true)
+        expect(verbose.labels).toEqual(concise.labels)
+        expect(verbose.rendered).toContain('20.0 tok/s')
+        expect(verbose.projected.filter(block => 'roundSummary' in block && block.roundSummary)).toHaveLength(1)
+        expect(verbose.projected.some(block => block.kind === 'agent-reasoning' || block.kind === 'tool-call')).toBe(false)
+        const sources = [...buildSourceMessageIdsByBlock(verbose.visible).values()].flat()
+        expect(sources).toContain('verbose-final')
+        if (first === 'narration') expect(sources).toContain('verbose-narration')
+        expect(JSON.stringify(canonical)).toBe(before)
+    })
+
     it.each(['tool', 'reasoning', 'narration'] as const)('preserves the whole common summary from hidden %s on the retained final reply', first => {
         const result = pipeline(round('one', first))
         expect(result.projected.map(block => block.kind)).toEqual(['user-text', 'agent-text'])

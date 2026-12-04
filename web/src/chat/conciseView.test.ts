@@ -138,3 +138,47 @@ describe('filterConciseChatBlocks', () => {
         expect(ids(filterConciseChatBlocks(blocks))).toEqual(['final', 'u2'])
     })
 })
+
+
+describe('verbose view', () => {
+    it('preserves one invisible canonical boundary only between retained assistant responses', () => {
+        const boundary = event('compact', { type: 'compact-summary', summary: 'context' })
+        const blocks = [user('u1'), event('leading', { type: 'ready' }), text('progress'),
+            event('title', { type: 'title-changed', title: 'work' }), boundary,
+            reasoning('r1'), text('final'), event('trailing', { type: 'ready' }), user('u2')]
+        const result = filterConciseChatBlocks(blocks, { showProgress: true })
+        expect(ids(result)).toEqual(['u1', 'progress', 'compact', 'final', 'u2'])
+        expect(result[2]).toEqual({ ...boundary, boundaryOnly: true })
+        expect(boundary).not.toHaveProperty('boundaryOnly')
+    })
+
+    it('keeps all progress text across later tools and reasoning, including streaming rounds', () => {
+        const blocks = [user('u1'), reasoning('r1'), text('progress-1'), tool('t1', 'Bash'),
+            text('progress-2'), tool('t2', 'Read', { state: 'running' }), reasoning('r2')]
+        const before = JSON.stringify(blocks)
+        const options = { showProgress: true }
+        expect(ids(filterConciseChatBlocks(blocks, options))).toEqual(['u1', 'progress-1', 'progress-2'])
+        expect(ids(filterConciseChatBlocks([...blocks, text('final'), user('u2'), text('next-round'), tool('t3', 'Edit')], options)))
+            .toEqual(['u1', 'progress-1', 'progress-2', 'final', 'u2', 'next-round'])
+        expect(ids(filterConciseChatBlocks(blocks))).toEqual(['u1'])
+        expect(JSON.stringify(blocks)).toBe(before)
+    })
+
+    it('retains the same actionable cards and errors as concise view', () => {
+        const nested = tool('child', 'Bash', { state: 'pending', permission: { id: 'p1', status: 'pending' } })
+        const blocks = [user('u1'), text('progress'),
+            tool('ordinary', 'Bash'), tool('question', 'AskUserQuestion'), tool('plan', 'ExitPlanMode'),
+            tool('user-shell', 'CodexBash', { input: { command_source: 'userShell' } }),
+            tool('task', 'Task', {}, [nested]),
+            event('title', { type: 'title-changed', title: 'work' }),
+            event('error', { type: 'error', message: 'boom' }),
+            event('limit', { type: 'limit-reached', endsAt: 1, limitType: 'five_hour' }), text('final')]
+        expect(ids(filterConciseChatBlocks(blocks, { showProgress: true })))
+            .toEqual(['u1', 'progress', 'question', 'plan', 'user-shell', 'task', 'error', 'limit', 'final'])
+    })
+
+    it('keeps progress in history windows that start mid-round', () => {
+        const blocks = [text('older-progress'), tool('t1', 'Read'), text('final'), user('next')]
+        expect(ids(filterConciseChatBlocks(blocks, { showProgress: true }))).toEqual(['older-progress', 'final', 'next'])
+    })
+})

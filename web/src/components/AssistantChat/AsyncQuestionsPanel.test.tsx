@@ -76,6 +76,27 @@ describe('AsyncQuestionsPanel', () => {
         expect(denyPermission).not.toHaveBeenCalled()
     })
 
+    it('keeps a dedicated form and its draft visible across a queued user message', () => {
+        const request = question('Blocking OMP question', 10, true)
+        const requests = {
+            dedicated: { ...request, arguments: { ...request.arguments, presentation: 'questions-panel' } },
+            optional: question('Old Codex question', 11)
+        }
+        const { props, rerender } = setup(requests, 5)
+        const dedicated = within(screen.getByText('Blocking OMP question', { selector: 'summary' }).parentElement!)
+        fireEvent.change(dedicated.getByRole('textbox'), { target: { value: 'Unsubmitted draft' } })
+        expect(screen.getByText('Old Codex question', { selector: 'summary' })).toBeVisible()
+
+        rerender(<AsyncQuestionsPanel {...props} lastUserMessageAt={20} />)
+        expect(screen.queryByText('Old Codex question', { selector: 'summary' })).not.toBeInTheDocument()
+        expect(screen.getByRole('textbox')).toHaveValue('Unsubmitted draft')
+        expect(screen.getByRole('button', { name: 'tool.submit' })).toBeEnabled()
+        expect(screen.getByRole('button', { name: 'button.cancel' })).toBeEnabled()
+
+        rerender(<AsyncQuestionsPanel {...props} requests={{ optional: requests.optional }} lastUserMessageAt={20} />)
+        expect(screen.queryByRole('region')).not.toBeInTheDocument()
+    })
+
     it('lists every optional question in time order without requiring transcript messages', () => {
         setup({
             later: question('Later question', 20),
@@ -93,6 +114,149 @@ describe('AsyncQuestionsPanel', () => {
         fireEvent.click(screen.getByText('Earlier question', { selector: 'summary' }))
         fireEvent.click(screen.getByText('Later question', { selector: 'summary' }))
         expect(screen.getAllByRole('button', { name: 'button.dismiss' })).toHaveLength(2)
+    })
+
+    it('opens a blocking request in the dedicated panel and submits preselected plain-text choices', async () => {
+        const prompt = '![Preview](https://example.com/image.png)'
+        const description = '[Choice details](https://example.com/details)'
+        const request = question(prompt, 1, true)
+        const { container, approvePermission, props } = setup({
+            request: {
+                ...request,
+                arguments: {
+                    ...request.arguments,
+                    presentation: 'questions-panel',
+                    url: 'https://example.com/form',
+                    questions: [{
+                        id: 'answer',
+                        question: prompt,
+                        selected: ['Use this choice', 'Invalid choice'],
+                        options: [{ label: 'Use this choice', description }]
+                    }]
+                }
+            }
+        })
+        const panel = within(screen.getByRole('region', { name: 'chat.asyncQuestions.title' }))
+        expect(panel.getByRole('button', { name: /chat.asyncQuestions.title/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(panel.getByText(prompt, { selector: 'div' })).toBeVisible()
+        expect(panel.getByText(description)).toBeVisible()
+        expect(panel.getByRole('radio')).toHaveAttribute('aria-checked', 'true')
+        expect(panel.queryByText('chat.asyncQuestions.hint')).not.toBeInTheDocument()
+        expect(panel.queryByRole('button', { name: 'tool.requestUserInput.addNote' })).not.toBeInTheDocument()
+        expect(container.querySelector('img, a')).toBeNull()
+        fireEvent.click(panel.getByRole('button', { name: 'tool.submit' }))
+        await waitFor(() => expect(approvePermission).toHaveBeenCalledExactlyOnceWith('session-1', 'request', {
+            answers: { answer: { answers: ['Use this choice'] } }
+        }))
+        expect(props.onRefresh).toHaveBeenCalledOnce()
+    })
+
+    it('can clear a preselected optional single choice', async () => {
+        const request = question('Enable trial mode?', 1, true)
+        const { approvePermission } = setup({
+            request: {
+                ...request,
+                arguments: {
+                    ...request.arguments,
+                    presentation: 'questions-panel',
+                    questions: [{
+                        id: 'answer', question: 'Enable trial mode?', required: false,
+                        selected: ['Enable'], options: [{ label: 'Enable' }]
+                    }]
+                }
+            }
+        })
+        const choice = screen.getByRole('checkbox', { name: 'Enable' })
+        expect(choice).toBeChecked()
+        fireEvent.click(choice)
+        expect(choice).not.toBeChecked()
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        await waitFor(() => expect(approvePermission).toHaveBeenCalledExactlyOnceWith('session-1', 'request', {
+            answers: { answer: { answers: [] } }
+        }))
+    })
+
+    it('requires non-whitespace input in a required editor before submitting', async () => {
+        const request = question('Describe the change', 1, true)
+        const { approvePermission } = setup({
+            request: {
+                ...request,
+                arguments: {
+                    ...request.arguments,
+                    presentation: 'questions-panel',
+                    questions: [{ id: 'answer', question: 'Describe the change', required: true, inputType: 'editor' }]
+                }
+            }
+        })
+        const editor = screen.getByRole('textbox')
+        const submit = screen.getByRole('button', { name: 'tool.submit' })
+        expect(editor).toBeRequired()
+        fireEvent.change(editor, { target: { value: ' \n ' } })
+        fireEvent.click(submit)
+        expect(screen.getByText('tool.selectOption')).toBeVisible()
+        expect(approvePermission).not.toHaveBeenCalled()
+
+        const response = '  First line\nSecond line  '
+        fireEvent.change(editor, { target: { value: response } })
+        fireEvent.click(submit)
+        await waitFor(() => expect(approvePermission).toHaveBeenCalledExactlyOnceWith('session-1', 'request', {
+            answers: { answer: { answers: [`user_note: ${response}`] } }
+        }))
+    })
+
+    it('expands a newly arrived dedicated request even after the panel was collapsed', async () => {
+        const first = question('First blocking request', 1, true)
+        const second = question('Second blocking request', 2, true)
+        const { props, rerender, denyPermission } = setup({
+            first: { ...first, arguments: { ...first.arguments, presentation: 'questions-panel' } }
+        })
+        expand()
+        expect(screen.queryByRole('button', { name: 'button.cancel' })).not.toBeInTheDocument()
+        rerender(<AsyncQuestionsPanel {...props} requests={{
+            second: { ...second, arguments: { ...second.arguments, presentation: 'questions-panel' } }
+        }} />)
+        const panel = within(screen.getByRole('region', { name: 'chat.asyncQuestions.title' }))
+        expect(panel.getByRole('textbox')).toBeVisible()
+        fireEvent.click(panel.getByRole('button', { name: 'button.cancel' }))
+        await waitFor(() => expect(denyPermission).toHaveBeenCalledExactlyOnceWith('session-1', 'second'))
+        expect(props.onRefresh).toHaveBeenCalledOnce()
+    })
+
+    it('collects a custom answer only for the explicit Other choice', async () => {
+        const request = question('Choose an option', 1, true)
+        const { approvePermission } = setup({
+            request: {
+                ...request,
+                arguments: {
+                    ...request.arguments,
+                    presentation: 'questions-panel',
+                    questions: [{
+                        id: 'answer', question: 'Choose an option', isOther: true, multiple: true,
+                        options: [{ label: 'One' }]
+                    }]
+                }
+            }
+        })
+        const normal = screen.getByRole('checkbox', { name: 'One' })
+        const other = screen.getByRole('checkbox', { name: /tool.otherDescription/ })
+        const submit = screen.getByRole('button', { name: 'tool.submit' })
+        fireEvent.click(normal)
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+        fireEvent.click(other)
+        expect(normal).toHaveAttribute('aria-checked', 'true')
+        fireEvent.click(submit)
+        expect(approvePermission).not.toHaveBeenCalled()
+        fireEvent.change(screen.getByRole('textbox', { name: 'tool.otherDescription' }), { target: { value: 'A stale answer' } })
+        fireEvent.click(other)
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+        fireEvent.click(other)
+        const custom = screen.getByRole('textbox', { name: 'tool.otherDescription' })
+        expect(custom).toHaveValue('')
+        fireEvent.change(custom, { target: { value: 'Another choice' } })
+        fireEvent.click(submit)
+        await waitFor(() => expect(approvePermission).toHaveBeenCalledExactlyOnceWith('session-1', 'request', {
+            answers: { answer: { answers: ['One', 'None of the above', 'user_note: Another choice'] } }
+        }))
     })
 
     it('preserves drafts across collapse and SSE updates, and answers using the request key', async () => {
@@ -127,15 +291,20 @@ describe('AsyncQuestionsPanel', () => {
         expect(screen.queryByRole('region')).not.toBeInTheDocument()
     })
 
-    it('opens, scrolls to, focuses, and highlights a targeted live question', async () => {
+    it.each([undefined, 'questions-panel'])('opens, scrolls to, focuses, and highlights a targeted live question (%s)', async (presentation) => {
         const onTargetConsumed = vi.fn()
-        const requests = { first: question('First', 1), second: question('Second', 2) }
+        const second = question('Second', 2, Boolean(presentation))
+        const requests = {
+            first: question('First', 1),
+            second: { ...second, arguments: { ...second.arguments, presentation } }
+        }
         const api = { approvePermission: vi.fn(), denyPermission: vi.fn() } as unknown as ApiClient
         const { container } = render(
             <AsyncQuestionsPanel
                 api={api}
                 sessionId="session-1"
                 requests={requests}
+                lastUserMessageAt={presentation ? 3 : undefined}
                 disabled={false}
                 onRefresh={vi.fn()}
                 targetRequestId="second"

@@ -440,6 +440,27 @@ describe('responsive settings pages', () => {
         expect(await screen.findByRole('checkbox', { name: 'Automatically bridge transient model errors' })).toBeInTheDocument()
     })
 
+    it('saves Verbose as the chat view and restores Full when selected', () => {
+        renderPage(<SettingsChatPage />)
+
+        const chatView = within(screen.getByRole('radiogroup', { name: 'Chat view' }))
+        const full = chatView.getByRole('radio', { name: 'Full' })
+        const concise = chatView.getByRole('radio', { name: 'Concise' })
+        const verbose = chatView.getByRole('radio', { name: 'Verbose' })
+
+        expect(full).toBeChecked()
+        fireEvent.click(verbose)
+        expect(verbose).toBeChecked()
+        expect(full).not.toBeChecked()
+        expect(concise).not.toBeChecked()
+        expect(localStorage.getItem('hapi-concise-chat-mode')).toBe('verbose')
+        expect(screen.getByText(/Show your messages, the agent’s progress updates, and final replies/)).toBeInTheDocument()
+
+        fireEvent.click(full)
+        expect(full).toBeChecked()
+        expect(localStorage.getItem('hapi-concise-chat-mode')).toBeNull()
+    })
+
     it('hides the auto-bridge setting from tenant namespaces', () => {
         context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
         renderPage(<SettingsChatPage />)

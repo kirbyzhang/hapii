@@ -1,5 +1,6 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
@@ -42,6 +43,7 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
+import { CHAT_VIEW_MODES, type ChatViewMode } from '@/hooks/useChatViewMode'
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -106,20 +108,10 @@ function OutlineIcon(props: { className?: string }) {
     )
 }
 
-function ConciseViewIcon(props: { className?: string }) {
+function ChatViewIcon() {
     return (
-        <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={props.className}
-        >
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             <path d="M8 9h8" />
             <path d="M8 13h5" />
@@ -179,8 +171,8 @@ export function SessionHeader(props: {
     filesActive?: boolean
     onToggleOutline?: () => void
     outlineActive?: boolean
-    onToggleConciseView?: () => void
-    conciseViewActive?: boolean
+    onChangeChatViewMode?: (mode: ChatViewMode) => void
+    chatViewMode?: ChatViewMode
     onToggleTerminal?: () => void
     terminalActive?: boolean
     api: ApiClient | null
@@ -192,6 +184,11 @@ export function SessionHeader(props: {
     onSessionReopened?: (newSessionId: string) => void | Promise<void>
 }) {
     const { t, locale } = useTranslation()
+    const chatViewMode = props.chatViewMode ?? 'full'
+    const chatViewGroupName = useId()
+    const [chatViewOpen, setChatViewOpen] = useState(false)
+    const chatViewContentRef = useRef<HTMLDivElement>(null)
+    const chatViewLabel = t('session.chatView.open', { mode: t(`session.chatView.${chatViewMode}`) })
     const queryClient = useQueryClient()
     const { addToast } = useToast()
     const { session, api, onSessionDeleted, onSessionReopened } = props
@@ -436,6 +433,7 @@ export function SessionHeader(props: {
     }
 
     const handleMenuToggle = () => {
+        setChatViewOpen(false)
         if (!menuOpen && menuAnchorRef.current) {
             const rect = menuAnchorRef.current.getBoundingClientRect()
             setMenuAnchorPoint({ x: rect.left + rect.width / 2, y: rect.bottom })
@@ -556,17 +554,66 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    {props.onToggleConciseView ? (
-                        <button
-                            type="button"
-                            onClick={props.onToggleConciseView}
-                            className={headerToggleClass(props.conciseViewActive ?? false)}
-                            title={props.conciseViewActive ? t('session.conciseView.disable') : t('session.conciseView.enable')}
-                            aria-label={props.conciseViewActive ? t('session.conciseView.disable') : t('session.conciseView.enable')}
-                            aria-pressed={props.conciseViewActive ?? false}
-                        >
-                            <ConciseViewIcon />
-                        </button>
+                    {props.onChangeChatViewMode ? (
+                        <Popover.Root open={chatViewOpen} onOpenChange={(open) => {
+                            setChatViewOpen(open)
+                            if (open) setMenuOpen(false)
+                        }}>
+                            <Popover.Trigger asChild>
+                                <button
+                                    type="button"
+                                    className={headerToggleClass(chatViewMode !== 'full')}
+                                    title={chatViewLabel}
+                                    aria-label={chatViewLabel}
+                                >
+                                    <ChatViewIcon />
+                                </button>
+                            </Popover.Trigger>
+                            <Popover.Portal>
+                                <Popover.Content
+                                    ref={chatViewContentRef}
+                                    align="end"
+                                    sideOffset={6}
+                                    collisionPadding={12}
+                                    aria-label={t('settings.chat.viewMode')}
+                                    className="z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-2 shadow-lg"
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Tab') {
+                                            event.preventDefault()
+                                            setChatViewOpen(false)
+                                        }
+                                    }}
+                                    onOpenAutoFocus={(event) => {
+                                        const selected = chatViewContentRef.current?.querySelector<HTMLInputElement>('input:checked')
+                                        if (selected) {
+                                            event.preventDefault()
+                                            selected.focus()
+                                        }
+                                    }}
+                                >
+                                    <div className="mb-2 px-1 text-sm font-medium">{t('settings.chat.viewMode')}</div>
+                                    <div role="radiogroup" aria-label={t('settings.chat.viewMode')}
+                                        className="flex gap-0.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-0.5">
+                                        {CHAT_VIEW_MODES.map((mode) => (
+                                            <label key={mode} className="relative min-w-0 flex-1 cursor-pointer">
+                                                <input
+                                                    type="radio"
+                                                    name={chatViewGroupName}
+                                                    value={mode}
+                                                    checked={chatViewMode === mode}
+                                                    tabIndex={chatViewMode === mode ? 0 : -1}
+                                                    onChange={() => props.onChangeChatViewMode?.(mode)}
+                                                    className="peer sr-only"
+                                                />
+                                                <span className="flex min-h-8 items-center justify-center whitespace-nowrap rounded-md px-2 text-xs text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] peer-checked:bg-[var(--app-button)] peer-checked:text-[var(--app-button-text)] peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--app-link)]">
+                                                    {t(`session.chatView.${mode}`)}
+                                                </span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                </Popover.Content>
+                            </Popover.Portal>
+                        </Popover.Root>
                     ) : null}
 
                     {props.onToggleOutline ? (
@@ -610,6 +657,7 @@ export function SessionHeader(props: {
                     >
                         <MoreVerticalIcon />
                     </button>
+
                 </div>
             </div>
 

@@ -26,7 +26,7 @@ agent's integration; their supported syntax varies by agent.
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
 | Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | no HAPI mode switch; the backend controls approvals | ✓ |
-| Oh My Pi | `hapi omp` | `omp --mode rpc` (JSON-line RPC over stdio) | — | ✓ | Managed by Oh My Pi | ✓ |
+| Oh My Pi | `hapi omp` | `omp --mode rpc-ui` (JSON-line RPC over stdio) | — | ✓ | Managed by Oh My Pi | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
 
 Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command that prints a clear error, and existing Gemini sessions remain viewable in the web UI but cannot be resumed.
@@ -502,7 +502,7 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
   The web app offers Fast Mode on supported models during creation and in an active Oh My Pi session. The default creation setting uses Oh My Pi's own service tier. The chat indicates when Fast Mode is active, which can differ from the selected setting when the provider falls back to standard processing. Oh My Pi keeps its native tier when a session is reopened. You can also send `/fast status`, `/fast on`, or `/fast off` from chat.
 
-  HAPIi supports Oh My Pi chat, models, and standard confirmation dialogs. Native history fork and rewind need support for Oh My Pi's session transitions. HTML `form` requests are cancelled until HAPI has an appropriate form renderer. [Oh My Pi RPC reference](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
+  HAPIi supports Oh My Pi chat, models, standard confirmation dialogs, and a Questions panel in the web chat. Oh My Pi's built-in `ask` can show supported static choice and text fields there. Forms with interactive markup or unsupported fields such as password and file inputs are canceled. Native history fork and rewind need support for Oh My Pi's session transitions. [Oh My Pi RPC reference](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
 
 ## Related
 

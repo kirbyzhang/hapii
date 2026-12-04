@@ -533,6 +533,7 @@ export function wireTransportEvents(
     const extensionUi = new PiExtensionUiHandler({
         session: session.client,
         sendResponse: (response) => transport.send(response),
+        showQuestionsPanel: session.backend === 'omp',
     });
     // Shared dedup state for native Pi titles (get_state startup/resume and
     // live session_info_changed renames) so repeated identical names do not
@@ -887,7 +888,7 @@ export function wireTransportEvents(
         sendMessages(assistantMessageAccumulator.handleEvent(event));
 
         if (event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') {
-            const messages = convertPiEvent(event);
+            const messages = convertPiEvent(event, session.backend);
             for (const message of messages) {
                 const converted = convertAgentMessage(message, session.currentModel);
                 if (converted) session.sendAgentMessage(converted);

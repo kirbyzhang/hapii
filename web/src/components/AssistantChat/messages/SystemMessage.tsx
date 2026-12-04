@@ -79,6 +79,10 @@ export function CompactSummaryCard({ delta, text }: { delta: string | null; text
 export function HappySystemMessage() {
     const { t } = useTranslation()
     const role = useAuiState((s) => s.message.role)
+    const boundaryOnly = useAuiState((s) => {
+        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+        return custom?.kind === 'response-boundary'
+    })
     const messageId = useAuiState((s) => s.message.id)
     const sourceMessageIds = useAuiState((s) => {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
@@ -99,7 +103,7 @@ export function HappySystemMessage() {
         return custom?.kind === 'compact-summary' ? custom.event : undefined
     })
 
-    if (role !== 'system') return null
+    if (role !== 'system' || boundaryOnly) return null
 
     const icon = event ? getEventPresentation(event).icon : null
     const goalMessage = event?.type === 'message' && typeof event.message === 'string' ? event.message : null

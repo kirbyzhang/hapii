@@ -5,7 +5,7 @@ import { getComposerEnterBehaviorOptions, useComposerEnterBehavior } from '@/hoo
 import { getToolCardDisplayModeOptions, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
-import { useConciseChatMode } from '@/hooks/useConciseChatMode'
+import { CHAT_VIEW_MODES, useChatViewMode } from '@/hooks/useChatViewMode'
 import {
     getChatSurfaceColorPickerValue,
     getChatSurfaceColorPresetOptions,
@@ -62,7 +62,7 @@ export default function SettingsChatPage() {
     const { toolCardDisplayMode, setToolCardDisplayMode } = useToolCardDisplayMode()
     const { codexExplorationCollapsed, setCodexExplorationCollapsed } = useCodexExplorationCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
-    const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
+    const { chatViewMode, setChatViewMode } = useChatViewMode()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
 
     const hubSettingsQuery = useQuery({
@@ -105,11 +105,13 @@ export default function SettingsChatPage() {
                 <ComposerToolbarLayoutControl />
             </SettingsSection>
             <SettingsSection title={t('settings.chat.tools')}>
-                <SettingsSwitch
-                    label={t('settings.chat.conciseView')}
-                    description={t('settings.chat.conciseView.desc')}
-                    checked={conciseChatMode}
-                    onChange={setConciseChatMode}
+                <SettingsChoiceGroup
+                    label={t('settings.chat.viewMode')}
+                    description={t(`settings.chat.viewMode.${chatViewMode}.desc`)}
+                    value={chatViewMode}
+                    options={CHAT_VIEW_MODES.map((value) => ({ value, label: t(`settings.chat.viewMode.${value}`) }))}
+                    onChange={setChatViewMode}
+                    columns={3}
                 />
                 <SettingsChoiceGroup
                     label={t('settings.chat.toolCardDisplay')}

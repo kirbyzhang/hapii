@@ -32,7 +32,7 @@ export type AggregatedAssistantMeta = {
 }
 
 export type HappyChatMessageMetadata = {
-    kind: 'user' | 'assistant' | 'tool' | 'event' | 'cli-output' | 'codex-review' | 'compact-summary' | 'system-note'
+    kind: 'user' | 'assistant' | 'tool' | 'event' | 'cli-output' | 'codex-review' | 'compact-summary' | 'system-note' | 'response-boundary'
     status?: HappyMessageStatus
     localId?: string | null
     sourceMessageId?: string
@@ -730,6 +730,22 @@ function toThreadMessageLike(
     }
 
     if (block.kind === 'agent-event') {
+        if (block.boundaryOnly) {
+            return {
+                role: 'system',
+                id: threadMessageId,
+                createdAt: new Date(timestamp),
+                content: [{ type: 'text', text: '' }],
+                metadata: {
+                    custom: {
+                        kind: 'response-boundary',
+                        event: block.event,
+                        invokedAt: block.invokedAt,
+                        model: block.model
+                    } satisfies HappyChatMessageMetadata
+                }
+            }
+        }
         // Pi compaction summaries carry a real payload; surface them as a
         // dedicated system message so the chat can render an independent
         // block instead of a small status line.

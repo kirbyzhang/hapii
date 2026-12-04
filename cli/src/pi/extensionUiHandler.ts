@@ -2,9 +2,10 @@ import { z } from 'zod';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState } from '@/api/types';
 import { applySessionDisplayRename } from '@/agent/sessionDisplayRename';
-import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { logger } from '@/ui/logger';
 import type { PiExtensionUiRequest, PiExtensionUiResponse } from './types';
+import { parseOmpQuestionForm, type OmpQuestionForm } from './ompQuestionForm';
 
 const PiPermissionResponseSchema = z.object({
     id: z.string().min(1),
@@ -19,7 +20,11 @@ const PiPermissionResponseSchema = z.object({
 
 type PiPermissionResponse = z.infer<typeof PiPermissionResponseSchema>;
 
-type PendingExtensionRequest = Extract<PiExtensionUiRequest, {
+type PendingFormRequest = Pick<Extract<PiExtensionUiRequest, { method: 'form' }>, 'type' | 'method' | 'id'> & {
+    form: OmpQuestionForm;
+};
+
+type PendingExtensionRequest = PendingFormRequest | Extract<PiExtensionUiRequest, {
     method: 'select' | 'confirm' | 'input' | 'editor';
 }>;
 
@@ -31,6 +36,7 @@ type PendingEntry = {
 type PiExtensionUiHandlerOptions = {
     session: Pick<ApiSessionClient, 'rpcHandlerManager' | 'updateAgentState' | 'sendAgentMessage' | 'sendSessionEvent' | 'getMetadata' | 'updateMetadata'>;
     sendResponse: (response: PiExtensionUiResponse) => void;
+    showQuestionsPanel?: boolean;
 };
 
 // Pi starts its dialog timeout before the event reaches the HAPI process. Keep
@@ -64,16 +70,20 @@ function requestToolName(request: PendingExtensionRequest): string {
     return request.method === 'confirm' ? 'PiExtensionConfirm' : 'request_user_input';
 }
 
-function requestArguments(request: PendingExtensionRequest): Record<string, unknown> {
+function requestArguments(request: PendingExtensionRequest, showQuestionsPanel = false): Record<string, unknown> {
     if (request.method === 'confirm') {
         return { title: request.title, message: request.message };
+    }
+    const presentation = showQuestionsPanel ? { presentation: 'questions-panel' } : {};
+    if (request.method === 'form') {
+        return { questions: request.form.questions, ...presentation };
     }
 
     const question: Record<string, unknown> = {
         id: request.id,
         header: request.title,
         question: request.title,
-        required: true,
+        required: !showQuestionsPanel || request.method !== 'editor',
         multiple: false,
         options: request.method === 'select'
             ? request.options.map((label) => ({ label, description: null }))
@@ -92,12 +102,12 @@ function requestArguments(request: PendingExtensionRequest): Record<string, unkn
         if (request.prefill !== undefined) question.prefill = request.prefill;
     }
 
-    return { questions: [question] };
+    return { questions: [question], ...presentation };
 }
 
 function extractAnswer(
     response: PiPermissionResponse,
-    request: Exclude<PendingExtensionRequest, { method: 'confirm' }>
+    request: Exclude<PendingExtensionRequest, { method: 'confirm' | 'form' }>
 ): string | null {
     const raw = response.answers?.[request.id];
     const answers = Array.isArray(raw) ? raw : raw?.answers;
@@ -120,11 +130,9 @@ function extractAnswer(
 
 function normalizeAnswers(answers: PiPermissionResponse['answers']): Record<string, { answers: string[] }> | undefined {
     if (!answers) return undefined;
-    const normalized: Record<string, { answers: string[] }> = {};
-    for (const [id, value] of Object.entries(answers)) {
-        normalized[id] = { answers: Array.isArray(value) ? value : value.answers };
-    }
-    return normalized;
+    return Object.fromEntries(Object.entries(answers).map(([id, value]) => [
+        id, { answers: Array.isArray(value) ? value : value.answers },
+    ]));
 }
 
 /**
@@ -138,14 +146,16 @@ export class PiExtensionUiHandler {
     private readonly tombstonedIds = new Set<string>();
 
     constructor(private readonly options: PiExtensionUiHandlerOptions) {
-        options.session.rpcHandlerManager.registerHandler<unknown, void>(RPC_METHODS.Permission, async (rawResponse) => {
-            const parsed = PiPermissionResponseSchema.safeParse(rawResponse);
-            if (!parsed.success) {
-                logger.debug('[pi] Ignoring malformed extension UI permission response');
-                return;
-            }
-            this.handlePermissionResponse(parsed.data);
-        });
+        options.session.rpcHandlerManager.registerHandler<unknown, ReturnType<PiExtensionUiHandler['handlePermissionResponse']>>(
+            RPC_METHODS.Permission, async (rawResponse) => {
+                const parsed = PiPermissionResponseSchema.safeParse(rawResponse);
+                if (!parsed.success) {
+                    logger.debug('[pi] Ignoring malformed extension UI permission response');
+                    return;
+                }
+                return this.handlePermissionResponse(parsed.data);
+            },
+        );
     }
 
     handle(request: PiExtensionUiRequest): void {
@@ -174,6 +184,24 @@ export class PiExtensionUiHandler {
             case 'editor':
                 this.registerPending(request);
                 return;
+            case 'form': {
+                const form = this.options.showQuestionsPanel ? parseOmpQuestionForm(request.html) : null;
+                if (!form) {
+                    if (this.pending.has(request.id)) {
+                        this.cancel(request.id, 'Duplicate extension UI request id');
+                    } else {
+                        this.tombstonedIds.add(request.id);
+                        this.options.sendResponse({ type: 'extension_ui_response', id: request.id, cancelled: true });
+                    }
+                    this.options.session.sendSessionEvent({
+                        type: 'message',
+                        message: 'Oh My Pi asked a question with unsupported form fields. The form was cancelled.',
+                    });
+                    return;
+                }
+                this.registerPending({ type: request.type, method: 'form', id: request.id, form });
+                return;
+            }
         }
     }
 
@@ -205,7 +233,10 @@ export class PiExtensionUiHandler {
             return;
         }
 
-        const timeout = request.method === 'editor' ? undefined : getExtensionUiCleanupTimeout(request.timeout);
+        // Oh My Pi owns the native form deadline and applies defaults before
+        // delivering its cancel event. A host timeout would turn that into a denial.
+        const timeout = request.method === 'editor' || request.method === 'form'
+            ? undefined : getExtensionUiCleanupTimeout(request.timeout);
         // Start this timer before publishing the HAPI request. Pi's deadline
         // began before it emitted the extension_ui_request event.
         const timer = timeout === undefined
@@ -215,7 +246,7 @@ export class PiExtensionUiHandler {
         this.pending.set(request.id, { request, timer });
 
         const tool = requestToolName(request);
-        const argumentsValue = requestArguments(request);
+        const argumentsValue = requestArguments(request, this.options.showQuestionsPanel);
         this.options.session.sendAgentMessage({
             type: 'tool-call',
             callId: request.id,
@@ -236,10 +267,11 @@ export class PiExtensionUiHandler {
         } satisfies AgentState));
     }
 
-    private handlePermissionResponse(response: PiPermissionResponse): void {
+    private handlePermissionResponse(response: PiPermissionResponse): { code: 'invalid_answers' } | void {
         const entry = this.pending.get(response.id);
         if (!entry) {
             logger.debug(`[pi] Permission response for unknown extension request ${response.id}`);
+            if (this.options.showQuestionsPanel) throw new Error(PERMISSION_REQUEST_NOT_FOUND_MESSAGE);
             return;
         }
 
@@ -248,6 +280,16 @@ export class PiExtensionUiHandler {
             this.complete(request.id, response.approved
                 ? { type: 'extension_ui_response', id: request.id, confirmed: true }
                 : { type: 'extension_ui_response', id: request.id, confirmed: false }, response);
+            return;
+        }
+        if (request.method === 'form') {
+            if (!response.approved) {
+                this.complete(request.id, { type: 'extension_ui_response', id: request.id, cancelled: true }, response);
+                return;
+            }
+            const data = request.form.encodeAnswers(normalizeAnswers(response.answers) ?? {});
+            if (data === null) return { code: 'invalid_answers' };
+            this.complete(request.id, { type: 'extension_ui_response', id: request.id, data }, response);
             return;
         }
 
@@ -278,7 +320,7 @@ export class PiExtensionUiHandler {
         if (entry.timer) clearTimeout(entry.timer);
 
         const tool = requestToolName(entry.request);
-        const approved = !('cancelled' in response) && (('confirmed' in response && response.confirmed) || 'value' in response);
+        const approved = !('cancelled' in response) && (('confirmed' in response && response.confirmed) || 'value' in response || 'data' in response);
         // The Hub's deny endpoint normally omits an explicit decision. Match the
         // existing permission adapters: approved=false means a user denial unless
         // this handler itself marked the completion as an abort/cancellation.
@@ -294,7 +336,7 @@ export class PiExtensionUiHandler {
                     ...currentState.completedRequests,
                     [id]: {
                         tool,
-                        arguments: request?.arguments ?? requestArguments(entry.request),
+                        arguments: request?.arguments ?? requestArguments(entry.request, this.options.showQuestionsPanel),
                         createdAt: request?.createdAt ?? Date.now(),
                         completedAt: Date.now(),
                         status: approved ? 'approved' : denied ? 'denied' : 'canceled',
@@ -308,7 +350,7 @@ export class PiExtensionUiHandler {
         this.options.session.sendAgentMessage({
             type: 'tool-call-result',
             callId: id,
-            output: answers ?? response,
+            output: answers ?? ('data' in response ? {} : response),
             is_error: !approved,
         });
         if (sendResponse) this.options.sendResponse(response);

@@ -50,7 +50,7 @@ import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimeP
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
 import { AsyncQuestionsPanel } from '@/components/AssistantChat/AsyncQuestionsPanel'
-import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
+import { shouldShowInQuestionsPanel } from '@/components/ToolCard/requestUserInput'
 import { getPendingRequestNavigationTarget } from '@/lib/pendingRequests'
 import { ScratchlistDrawer } from '@/components/AssistantChat/ScratchlistPanel'
 import { useHubScratchlist } from '@/lib/use-hub-scratchlist'
@@ -106,7 +106,7 @@ import { SessionStatusPanel } from '@/components/SessionStatusPanel'
 import { buildSessionStatusData } from '@/chat/sessionStatus'
 import { usePlatform } from '@/hooks/usePlatform'
 import { getToolCardDisplayPresentation, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
-import { useConciseChatMode } from '@/hooks/useConciseChatMode'
+import { useChatViewMode } from '@/hooks/useChatViewMode'
 import { useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useCodexModels } from '@/hooks/queries/useCodexModels'
 import { useCursorModels } from '@/hooks/queries/useCursorModels'
@@ -761,7 +761,7 @@ function SessionChatInner(props: SessionChatProps) {
     const { codexExplorationCollapsed } = useCodexExplorationCollapse()
     const navigate = useNavigate()
     const { toolCardDisplayMode } = useToolCardDisplayMode()
-    const { conciseChatMode, setConciseChatMode } = useConciseChatMode()
+    const { chatViewMode, setChatViewMode } = useChatViewMode()
     const { groupingMode: toolGroupingMode } = getToolCardDisplayPresentation(toolCardDisplayMode)
     const [historyActionPending, setHistoryActionPending] = useState(false)
     const [branchPoint, setBranchPoint] = useState<{ messageLocalId?: string; messageId?: string } | null>(null)
@@ -913,7 +913,7 @@ function SessionChatInner(props: SessionChatProps) {
         const target = getPendingRequestNavigationTarget(
             pendingRequestNavigation.requestId,
             request,
-            isAsyncRequestUserInput(request.tool, request.arguments)
+            shouldShowInQuestionsPanel(request.tool, request.arguments)
         )
         if (target.kind === 'async') {
             setPendingMessageTarget(null)
@@ -1856,13 +1856,15 @@ function SessionChatInner(props: SessionChatProps) {
     }, [reconciled.byId])
 
     // A search jump can target any message, so show the full thread while a
-    // search target is active and restore the concise view once dismissed.
-    const conciseViewActive = conciseChatMode
+    // search target is active and restore the chosen view once dismissed.
+    const filteredViewActive = chatViewMode !== 'full'
         && !pendingMessageTarget
         && !(props.initialTargetMessageId && props.initialTargetMessageQuery)
     const threadBlocks = useMemo(
-        () => conciseViewActive ? filterConciseChatBlocks(reconciled.blocks) : reconciled.blocks,
-        [conciseViewActive, reconciled.blocks]
+        () => filteredViewActive
+            ? filterConciseChatBlocks(reconciled.blocks, { showProgress: chatViewMode === 'verbose' })
+            : reconciled.blocks,
+        [filteredViewActive, chatViewMode, reconciled.blocks]
     )
 
     const visibleBlocks = useMemo(
@@ -2335,8 +2337,8 @@ function SessionChatInner(props: SessionChatProps) {
                 filesActive={false}
                 onToggleOutline={handleToggleOutline}
                 outlineActive={outlineOpen}
-                onToggleConciseView={() => setConciseChatMode(!conciseChatMode)}
-                conciseViewActive={conciseChatMode}
+                onChangeChatViewMode={setChatViewMode}
+                chatViewMode={chatViewMode}
                 onToggleTerminal={canViewAgentTerminal ? () => setTerminalVisible(v => !v) : undefined}
                 terminalActive={terminalVisible}
                 api={props.api}

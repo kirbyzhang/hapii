@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { JsonLineParser } from '@/utils/jsonLineParser';
+import { OmpRpcFrameDecoder } from './ompRpcFrames';
 import { PiAgentEventSchema } from './schemas';
 import type { PiAgentEvent, PiRpcCommand } from './types';
 
@@ -13,6 +14,7 @@ export interface PiTransportOptions {
 }
 
 type TransportEvent = { type: string; [key: string]: unknown };
+const OMP_NEGOTIATION_ID = 'hapi:omp-rpc-v2';
 
 function normalizeOmpCommands(commands: unknown): unknown[] {
     if (!Array.isArray(commands)) return [];
@@ -48,10 +50,14 @@ export class PiTransport extends JsonLineParser {
     private exited = false;
     private closeReported = false;
     private readonly options: PiTransportOptions;
+    private readonly ompFrames?: OmpRpcFrameDecoder;
+    private ompChunkingEnabled = false;
+    private ompProtocolFailed = false;
 
     constructor(options: PiTransportOptions) {
         super();
         this.options = options;
+        if (options.dialect === 'omp') this.ompFrames = new OmpRpcFrameDecoder();
     }
 
     start(): void {
@@ -86,6 +92,7 @@ export class PiTransport extends JsonLineParser {
         this.process.on('close', (code, signal) => {
             logger.debug(`[pi] Process exited (code=${code}, signal=${signal})`);
             this.exited = true;
+            this.ompFrames?.reset();
             if (this.closeReported) return;
             this.closeReported = true;
             this.closeHandler?.(code, signal);
@@ -104,17 +111,29 @@ export class PiTransport extends JsonLineParser {
                 ));
             }
         });
+
+        if (this.ompFrames) {
+            // Stdin is ordered. Ask for v2 before runPi sends any requests,
+            // including the initial reads. An older OMP can reject the command
+            // and continue handling the rest over v1.
+            this.write({ id: OMP_NEGOTIATION_ID, type: 'negotiate_protocol', protocolVersion: 2 });
+        }
     }
 
     send(message: PiRpcCommand): void {
-        if (!this.process || this.killed || this.exited || this.process.stdin.destroyed || this.process.stdin.writableEnded) {
+        const command = this.ompFrames && message.type === 'get_commands'
+            ? { ...message, type: 'get_available_commands' }
+            : message;
+        this.write(command);
+    }
+
+    private write(command: object): void {
+        if (!this.process || this.killed || this.exited || this.ompProtocolFailed
+            || this.process.stdin.destroyed || this.process.stdin.writableEnded) {
             logger.debug('[pi] Dropping message: transport not running');
             return;
         }
         try {
-            const command = this.options.dialect === 'omp' && message.type === 'get_commands'
-                ? { ...message, type: 'get_available_commands' }
-                : message;
             this.process.stdin.write(JSON.stringify(command) + '\n');
         } catch (err) {
             const nodeErr = err as NodeJS.ErrnoException;
@@ -168,12 +187,11 @@ export class PiTransport extends JsonLineParser {
                 return { ...event, command: 'get_commands', data: { commands: normalizeOmpCommands(commands) } };
             }
             case 'extension_ui_request':
-                if (event.method === 'form' || event.method === 'ask'
+                if (event.method === 'ask'
                     || (event.method === 'input' && event.secret === true)
                     || (event.method === 'select' && event.selectionMarker === 'checkbox')) {
-                    // HAPI cannot render the form, mask answers, or represent
-                    // checkbox selections. A cancellation unblocks OMP without
-                    // copying these payloads into the session transcript.
+                    // This bridge handles native forms, ordinary dialogs and
+                    // single selections. Secret and incompatible dialogs are canceled.
                     if (typeof event.id === 'string' && event.id.length > 0) {
                         this.send({ type: 'extension_ui_response', id: event.id, cancelled: true });
                     }
@@ -181,21 +199,58 @@ export class PiTransport extends JsonLineParser {
                 }
                 if (event.method === 'open_url') return null;
                 return event;
+            case 'tool_execution_start':
+            case 'tool_execution_update':
+            case 'tool_execution_end':
+                // The structured form is the public representation of the
+                // native ask. Its tool frames may contain HTML and hidden data.
+                return event.toolName === 'ask' ? null : event;
             default:
                 return event;
         }
     }
 
     protected handleLine(line: string): void {
+        if (this.ompProtocolFailed) return;
+        let frame: unknown;
         try {
-            const parsed = JSON.parse(line);
-            const result = PiAgentEventSchema.safeParse(parsed);
-            if (result.success) {
-                const event = this.options.dialect === 'omp' ? this.normalizeOmpEvent(result.data) : result.data;
-                if (event) this.eventHandler?.(event as PiAgentEvent);
-            }
+            frame = JSON.parse(line);
         } catch {
-            logger.debug(this.options.dialect === 'omp'
+            // Still pass a malformed OMP line to the decoder so it can reject
+            // an interrupted sequence instead of silently resuming it.
+            logger.debug(this.ompFrames ? '[pi] Skipping malformed Oh My Pi frame'
+                : `[pi] Skipping malformed JSON: ${line.slice(0, 100)}`);
+        }
+        if (this.ompFrames) {
+            try {
+                frame = this.ompFrames.push(frame, this.ompChunkingEnabled);
+            } catch (error) {
+                this.ompProtocolFailed = true;
+                this.ompFrames.reset();
+                const failure = new Error(`Oh My Pi RPC transport failed: ${(error as Error).message}`);
+                if (this.errorHandler) this.errorHandler(failure);
+                else this.kill();
+                return;
+            }
+        }
+        const result = PiAgentEventSchema.safeParse(frame);
+        if (!result.success) return;
+        if (this.ompFrames && result.data.type === 'response') {
+            const { id, command, success, data } = result.data;
+            if (id === OMP_NEGOTIATION_ID) {
+                this.ompChunkingEnabled = command === 'negotiate_protocol' && success === true
+                    && !!data && typeof data === 'object' && 'protocolVersion' in data && data.protocolVersion === 2;
+                logger.debug(`[pi] Oh My Pi RPC protocol v${this.ompChunkingEnabled ? 2 : 1}`);
+                return;
+            }
+            // Older OMP versions omit the id when rejecting an unknown command.
+            if (id === undefined && command === 'negotiate_protocol' && success === false) return;
+        }
+        try {
+            const event = this.ompFrames ? this.normalizeOmpEvent(result.data) : result.data;
+            if (event) this.eventHandler?.(event as PiAgentEvent);
+        } catch {
+            logger.debug(this.ompFrames
                 ? '[pi] Skipping malformed Oh My Pi frame'
                 : `[pi] Skipping malformed JSON: ${line.slice(0, 100)}`);
         }

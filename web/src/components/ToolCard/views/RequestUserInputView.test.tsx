@@ -19,6 +19,21 @@ function block(isOther?: boolean): ToolCallBlock {
 }
 
 describe('RequestUserInputView', () => {
+    it('keeps dedicated prompts and choices as plain text in the transcript detail', () => {
+        const prompt = '![Preview](https://example.com/image.png)'
+        const label = '**Option**'
+        const description = '[Details](https://example.com/details)'
+        const value = block()
+        value.tool.input = { presentation: 'questions-panel', questions: [{
+            id: 'choice', question: prompt, options: [{ label, description }]
+        }] }
+        const { container } = render(<RequestUserInputView block={value} metadata={null} />)
+        expect(screen.getByText(prompt)).toBeInTheDocument()
+        expect(screen.getByText(label)).toBeInTheDocument()
+        expect(screen.getByText(description)).toBeInTheDocument()
+        expect(container.querySelector('img, a, strong')).toBeNull()
+    })
+
     it.each(['live', 'object', 'string'])('shows the selected synthetic option and note from %s answers', (source) => {
         const value = block(true)
         const answers = { choice: { answers: ['None of the above', 'user_note: 自定义\n说明'] } }

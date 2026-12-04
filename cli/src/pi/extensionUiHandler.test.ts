@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE } from '@hapi/protocol/rpcMethods';
 import { getExtensionUiCleanupTimeout, PiExtensionUiHandler } from './extensionUiHandler';
 
-type PermissionHandler = (response: unknown) => Promise<void>;
+type PermissionHandler = (response: unknown) => Promise<unknown>;
 
-function createHarness() {
+function createHarness(showQuestionsPanel = false) {
     let permissionHandler: PermissionHandler | null = null;
     let state: Record<string, unknown> = { requests: {}, completedRequests: {} };
     const session = {
@@ -17,7 +18,7 @@ function createHarness() {
         updateMetadata: vi.fn(),
     };
     const sendResponse = vi.fn();
-    const handler = new PiExtensionUiHandler({ session: session as never, sendResponse });
+    const handler = new PiExtensionUiHandler({ session: session as never, sendResponse, showQuestionsPanel });
     return {
         handler,
         session,
@@ -77,6 +78,76 @@ describe('PiExtensionUiHandler', () => {
             is_error: false,
         });
         expect(harness.state().completedRequests).toMatchObject({ 'select-1': { status: 'approved' } });
+    });
+
+    it('opens an Oh My Pi form in the questions panel and keeps native values out of the transcript', async () => {
+        const harness = createHarness(true);
+        harness.handler.handle({
+            type: 'extension_ui_request', id: 'form-1', method: 'form', html: `<form>
+                <fieldset><legend>Choose database</legend>
+                  <label><input type="radio" name="db" value="native-db" required>Postgres</label>
+                  <label><input type="radio" name="db" value="native-other">SQLite</label>
+                </fieldset>
+                <input type="hidden" name="context" value="native-hidden">
+            </form>`,
+        });
+        expect(harness.state().requests).toMatchObject({
+            'form-1': { tool: 'request_user_input', arguments: {
+                presentation: 'questions-panel',
+                questions: [{ id: 'q0', question: 'Choose database', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
+            } },
+        });
+        expect(await harness.respond({ id: 'form-1', approved: true, answers: { q0: ['unknown'] } }))
+            .toEqual({ code: 'invalid_answers' });
+        expect(harness.sendResponse).not.toHaveBeenCalled();
+        expect(harness.state().requests).toHaveProperty('form-1');
+        await harness.respond({ id: 'form-1', approved: true, answers: { q0: { answers: ['Postgres'] } } });
+        expect(harness.sendResponse).toHaveBeenCalledExactlyOnceWith({
+            type: 'extension_ui_response', id: 'form-1', data: { db: 'native-db', context: 'native-hidden' },
+        });
+        expect(harness.state().requests).toEqual({});
+        expect(harness.state().completedRequests).toMatchObject({ 'form-1': { status: 'approved' } });
+        const transcript = JSON.stringify([harness.state(), harness.session.sendAgentMessage.mock.calls]);
+        expect(transcript).not.toMatch(/<form>|native-db|native-hidden/);
+    });
+
+    it('uses the native cancellation to clear a pending form and rejects unsupported form controls', async () => {
+        const harness = createHarness(true);
+        harness.handler.handle({
+            type: 'extension_ui_request', id: 'unsupported', method: 'form',
+            html: '<form><label>Password <input type="password" name="secret"></label></form>',
+        });
+        expect(harness.sendResponse).toHaveBeenCalledExactlyOnceWith({
+            type: 'extension_ui_response', id: 'unsupported', cancelled: true,
+        });
+        expect(harness.state().requests).toEqual({});
+        harness.handler.handle({
+            type: 'extension_ui_request', id: 'form-2', method: 'form',
+            html: '<form><label>Notes <input name="notes"></label></form>',
+        });
+        expect(harness.state().requests).toHaveProperty('form-2');
+        harness.handler.dismissNativeRequest('form-2');
+        expect(harness.state().requests).toEqual({});
+        expect(harness.state().completedRequests).toMatchObject({ 'form-2': { status: 'canceled' } });
+        expect(harness.sendResponse).toHaveBeenCalledTimes(1);
+        await expect(harness.respond({ id: 'form-2', approved: true })).rejects.toThrow(PERMISSION_REQUEST_NOT_FOUND_MESSAGE);
+    });
+
+    it('lets an Oh My Pi extension editor submit an intentionally empty document', async () => {
+        const harness = createHarness(true);
+        harness.handler.handle({
+            type: 'extension_ui_request', id: 'editor-1', method: 'editor', title: 'Edit', prefill: 'Draft',
+        });
+        expect(harness.state().requests).toMatchObject({
+            'editor-1': { arguments: {
+                presentation: 'questions-panel',
+                questions: [{ inputType: 'editor', required: false, prefill: 'Draft' }],
+            } },
+        });
+        await harness.respond({ id: 'editor-1', approved: true, answers: { 'editor-1': ['user_note: '] } });
+        expect(harness.sendResponse).toHaveBeenCalledExactlyOnceWith({
+            type: 'extension_ui_response', id: 'editor-1', value: '',
+        });
     });
 
     it('round-trips select options that use metadata-like prefixes or padded labels', async () => {

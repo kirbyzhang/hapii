@@ -352,7 +352,7 @@ describe('runPi startup', () => {
         expect(harness.transportOptions).toMatchObject({
             command: 'omp',
             dialect: 'omp',
-            args: ['--mode', 'rpc', '--extension', '/materialized/hapi-extension.ts', '--allow-home', '--config=/materialized/hapi-omp.yaml', '--resume=native-1'],
+            args: ['--mode', 'rpc-ui', '--extension', '/materialized/hapi-extension.ts', '--allow-home', '--config=/materialized/hapi-omp.yaml', '--resume=native-1'],
             env: { PI_RPC_EMIT_TITLE: '1' },
         });
         expect(bootstrapExistingSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'hapi-1', flavor: 'omp' }));

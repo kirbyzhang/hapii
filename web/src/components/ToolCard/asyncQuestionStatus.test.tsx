@@ -39,6 +39,20 @@ function card(block: ToolCallBlock) {
 }
 
 describe('async question transcript status', () => {
+    it('keeps blocking panel controls out of the transcript and shows the cancellation afterward', () => {
+        const pending = question('pending')
+        const input = { ...asyncInput, isBlocking: true, presentation: 'questions-panel' }
+        pending.tool.input = input
+        const { rerender } = render(card(pending))
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Submit|Cancel|Allow|Deny/ })).not.toBeInTheDocument()
+
+        const canceled = question('canceled')
+        canceled.tool.input = input
+        rerender(card(canceled))
+        expect(screen.getByText('Canceled')).toBeVisible()
+    })
+
     it('shows Canceled and removes reply controls once a dismissal settles without a reason', () => {
         const { rerender } = render(card(question('pending')))
         expect(screen.getByRole('button', { name: 'Dismiss' })).toBeVisible()

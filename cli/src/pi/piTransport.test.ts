@@ -176,8 +176,82 @@ describe('PiTransport', () => {
             transport.onEvent(handler);
             transport.start();
             const emit = (...frames: unknown[]) => mockProcess.stdout.emit('data', frames.map(frame => JSON.stringify(frame) + '\n').join(''));
-            return { transport, handler, emit };
+            const negotiation = JSON.parse(String(vi.mocked(mockProcess.stdin.write).mock.calls[0]?.[0]));
+            const acceptV2 = () => emit({
+                type: 'response', command: 'negotiate_protocol', id: negotiation.id,
+                success: true, data: { protocolVersion: 2 },
+            });
+            return { transport, handler, negotiation, emit, acceptV2 };
         }
+
+        it('negotiates on stdin before the first request and delivers a multimegabyte history response in order', () => {
+            const { transport, handler, negotiation, emit, acceptV2 } = startOmp();
+            transport.send({ type: 'get_entries', id: 'history' });
+            expect(negotiation).toMatchObject({ type: 'negotiate_protocol', protocolVersion: 2 });
+            expect(mockProcess.stdin.write).toHaveBeenNthCalledWith(2, '{"type":"get_entries","id":"history"}\n');
+            acceptV2();
+            expect(handler).not.toHaveBeenCalled();
+
+            const body = '字'.repeat(1_300_000);
+            const response = { type: 'response', command: 'get_entries', id: 'history', success: true, data: { entries: [body] } };
+            const bytes = Buffer.from(JSON.stringify(response), 'utf8');
+            const chunkBytes = 256 * 1024;
+            const count = Math.ceil(bytes.length / chunkBytes);
+            for (let index = 0; index < count; index++) {
+                emit({
+                    type: 'rpc_chunk', chunkId: 'native-sequence', index, count, byteLength: bytes.length,
+                    data: bytes.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+                });
+                if (index < count - 1) expect(handler).not.toHaveBeenCalled();
+            }
+            const subsequent = { type: 'response', command: 'get_state', id: 'state', success: true };
+            emit(subsequent);
+            expect(handler).toHaveBeenCalledTimes(2);
+            expect(handler.mock.calls[0]?.[0]).toMatchObject({ command: 'get_entries', id: 'history', success: true });
+            expect(handler.mock.calls[0]?.[0].data.entries[0] === body).toBe(true);
+            expect(handler.mock.calls[1]).toEqual([subsequent]);
+        });
+
+        it.each([true, false])('keeps processing ordinary frames after negotiation is rejected (echoes id: %s)', (echoesId) => {
+            const { handler, negotiation, emit } = startOmp();
+            const state = { type: 'response', command: 'get_state', success: true, id: 'initial-state' };
+            emit(
+                { type: 'response', command: 'negotiate_protocol', id: echoesId ? negotiation.id : undefined,
+                    success: false, error: 'Unknown command' },
+                state,
+            );
+            expect(handler.mock.calls).toEqual([[state]]);
+        });
+
+        it.each([
+            ['an oversized declaration', { byteLength: 64 * 1024 * 1024 + 1 }],
+            ['an out-of-order start', { index: 1 }],
+            ['noncanonical base64', { data: 'not-base64' }],
+        ])('rejects %s without forwarding frames from the failed transport', (_label, patch) => {
+            const { transport, handler, emit, acceptV2 } = startOmp();
+            const fail = vi.fn();
+            transport.onError(fail);
+            acceptV2();
+            emit(
+                { type: 'rpc_chunk', chunkId: 'native', index: 0, count: 5, byteLength: 1024 * 1024, data: 'YQ==', ...patch },
+                { type: 'turn_start' },
+            );
+            expect(fail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining('RPC') }));
+            expect(handler).not.toHaveBeenCalled();
+        });
+
+        it('rejects a sequence interrupted by an ordinary frame', () => {
+            const { transport, handler, emit, acceptV2 } = startOmp();
+            const fail = vi.fn();
+            transport.onError(fail);
+            acceptV2();
+            emit(
+                { type: 'rpc_chunk', chunkId: 'native', index: 0, count: 5, byteLength: 1024 * 1024, data: 'YQ==' },
+                { type: 'turn_start' },
+            );
+            expect(fail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining('interrupted') }));
+            expect(handler).not.toHaveBeenCalled();
+        });
 
         it('maps the command catalog both ways without classifying OMP builtins as skills', () => {
             const { transport, handler, emit } = startOmp();
@@ -225,16 +299,30 @@ describe('PiTransport', () => {
             const { handler, emit } = startOmp();
             const confirm = { type: 'extension_ui_request', id: '4', method: 'confirm', title: 'Allow?', message: 'A normal confirmation' };
             emit(
-                { type: 'extension_ui_request', id: '1', method: 'form', html: '<form>private input</form>' },
                 { type: 'extension_ui_request', id: '2', method: 'input', secret: true, title: 'Password' },
                 { type: 'extension_ui_request', id: '3', method: 'select', selectionMarker: 'checkbox', options: ['Read', 'Write'] },
                 confirm,
                 { type: 'extension_ui_request', id: '5', method: 'ask', questions: [] },
             );
             expect(handler.mock.calls).toEqual([[confirm]]);
-            expect(vi.mocked(mockProcess.stdin.write).mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual(
-                ['1', '2', '3', '5'].map(id => ({ type: 'extension_ui_response', id, cancelled: true }))
+            expect(vi.mocked(mockProcess.stdin.write).mock.calls.slice(1).map(([line]) => JSON.parse(String(line)))).toEqual(
+                ['2', '3', '5'].map(id => ({ type: 'extension_ui_response', id, cancelled: true }))
             );
+        });
+
+        it('passes Oh My Pi forms to the form handler and suppresses raw ask tool frames', () => {
+            const { handler, emit } = startOmp();
+            const form = { type: 'extension_ui_request', id: '1', method: 'form', html: '<form><input name="answer"></form>' };
+            const otherTool = { type: 'tool_execution_start', toolName: 'read', toolCallId: '2', args: {} };
+            emit(
+                { type: 'tool_execution_start', toolName: 'ask', toolCallId: '1', args: { html: form.html } },
+                form,
+                { type: 'tool_execution_update', toolName: 'ask', toolCallId: '1' },
+                { type: 'tool_execution_end', toolName: 'ask', toolCallId: '1', result: { private: 'hidden' } },
+                otherTool,
+            );
+            expect(handler.mock.calls).toEqual([[form], [otherTool]]);
+            expect(mockProcess.stdin.write).toHaveBeenCalledTimes(1);
         });
 
         it('keeps Pi commands and lifecycle frames unchanged when no dialect is set', () => {

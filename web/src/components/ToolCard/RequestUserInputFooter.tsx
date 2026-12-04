@@ -7,11 +7,13 @@ import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import {
     isRequestUserInputToolName,
     isAsyncRequestUserInput,
+    isDedicatedRequestUserInput,
     parseRequestUserInputInput,
     formatRequestUserInputAnswers,
     isRequestUserInputQuestionAnswered,
     isRequestUserInputUrlConfirmed,
     openRequestUserInputUrl,
+    REQUEST_USER_INPUT_OTHER,
     requestUserInputOptions,
     selectRequestUserInputOption,
     type RequestUserInputOption,
@@ -45,6 +47,8 @@ export function RequestUserInputFooter(props: {
     const parsed = useMemo(() => parseRequestUserInputInput(props.tool.input), [props.tool.input])
     const questions = parsed.questions
     const isAsync = isAsyncRequestUserInput(props.tool.name, props.tool.input)
+    const isDedicated = isDedicatedRequestUserInput(props.tool.name, props.tool.input)
+    const canDismiss = isAsync || isDedicated
 
     const [step, setStep] = useState(0)
     const [stateByQuestion, setStateByQuestion] = useState<Record<string, QuestionState>>({})
@@ -58,9 +62,9 @@ export function RequestUserInputFooter(props: {
         setStep(0)
         const initial: Record<string, QuestionState> = {}
         for (const q of questions) {
-            const userNote = q.prefill ?? ''
+            const userNote = isDedicated && q.options.length > 0 ? '' : q.prefill ?? ''
             initial[q.id] = {
-                selected: [],
+                selected: isDedicated ? q.selected ?? [] : [],
                 userNote,
                 noteExpanded: userNote.trim().length > 0
             }
@@ -98,7 +102,7 @@ export function RequestUserInputFooter(props: {
     const currentQuestion = questions[clampedStep] as RequestUserInputQuestion | undefined
 
     const validateQuestion = (question: RequestUserInputQuestion): boolean => {
-        return isRequestUserInputQuestionAnswered(question, stateByQuestion[question.id])
+        return isRequestUserInputQuestionAnswered(question, stateByQuestion[question.id], isDedicated)
     }
 
     const submit = async () => {
@@ -146,7 +150,7 @@ export function RequestUserInputFooter(props: {
     }
 
     const dismiss = async () => {
-        if (!isAsync || loading) return
+        if (!canDismiss || loading) return
         setLoading(true)
         await run(() => props.api.denyPermission(props.sessionId, permission.id), 'success')
         setLoading(false)
@@ -172,11 +176,12 @@ export function RequestUserInputFooter(props: {
         setError(null)
         setStateByQuestion((prev) => {
             const current = prev[question.id] ?? { selected: [], userNote: question.prefill ?? '', noteExpanded: false }
+            const selected = selectRequestUserInputOption(question, current.selected, option, isDedicated)
             return {
                 ...prev,
                 [question.id]: {
-                    ...current,
-                    selected: selectRequestUserInputOption(question, current.selected, option),
+                    selected,
+                    userNote: isDedicated && !selected.includes(REQUEST_USER_INPUT_OTHER) ? '' : current.userNote,
                     noteExpanded: current.noteExpanded || Boolean(option.isOther)
                 }
             }
@@ -215,10 +220,14 @@ export function RequestUserInputFooter(props: {
 
     const currentState = currentQuestion ? stateByQuestion[currentQuestion.id] : null
     const isPureTextQuestion = currentQuestion && currentQuestion.options.length === 0
+    const isOptionalSingleOption = isDedicated && currentQuestion && !currentQuestion.required
+        && !currentQuestion.isOther && currentQuestion.options.length === 1
     const hasSelection = (currentState?.selected.length ?? 0) > 0
     const hasNoteContent = (currentState?.userNote.trim().length ?? 0) > 0
-    const isNoteExpanded = Boolean(currentState?.noteExpanded) || hasNoteContent
-    const showAddNote = !isPureTextQuestion && hasSelection && !isNoteExpanded
+    const isNoteExpanded = isDedicated
+        ? currentQuestion?.isOther && currentState?.selected.includes(REQUEST_USER_INPUT_OTHER)
+        : Boolean(currentState?.noteExpanded) || hasNoteContent
+    const showAddNote = !isDedicated && !isPureTextQuestion && hasSelection && !isNoteExpanded
 
     return (
         <div className="mt-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
@@ -247,8 +256,8 @@ export function RequestUserInputFooter(props: {
             {currentQuestion ? (
                 <div className="mt-3">
                     {currentQuestion.question ? (
-                        <div>
-                            <MarkdownRenderer content={currentQuestion.question} />
+                        <div className={isDedicated ? 'whitespace-pre-wrap break-words' : undefined}>
+                            {isDedicated ? currentQuestion.question : <MarkdownRenderer content={currentQuestion.question} />}
                         </div>
                     ) : null}
 
@@ -258,6 +267,7 @@ export function RequestUserInputFooter(props: {
                             value={currentState?.userNote ?? ''}
                             onChange={(e) => updateUserNote(currentQuestion, e.target.value)}
                             disabled={props.disabled || loading}
+                            required={isDedicated && currentQuestion.required}
                             placeholder={currentQuestion.placeholder ?? t('tool.requestUserInput.textPlaceholder')}
                             className="mt-3 w-full min-h-[88px] resize-y rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none focus:ring-2 focus:ring-[var(--app-button)] focus:border-transparent disabled:opacity-50"
                         />
@@ -270,12 +280,12 @@ export function RequestUserInputFooter(props: {
                                     return (
                                         <AskUserQuestionOptionRow
                                             key={optIdx}
-                                            mode={currentQuestion.multiple ? 'multi' : 'single'}
+                                            mode={currentQuestion.multiple || isOptionalSingleOption ? 'multi' : 'single'}
                                             checked={isSelected}
                                             disabled={props.disabled || loading}
-                                            title={opt.isOther ? t('tool.requestUserInput.otherLabel') : opt.label}
-                                            description={opt.isOther ? t('tool.requestUserInput.otherDescription') : opt.description}
-                                            markdown
+                                            title={opt.isOther ? t(isDedicated ? 'tool.other' : 'tool.requestUserInput.otherLabel') : opt.label}
+                                            description={opt.isOther ? t(isDedicated ? 'tool.otherDescription' : 'tool.requestUserInput.otherDescription') : opt.description}
+                                            markdown={!isDedicated}
                                             onClick={() => selectOption(currentQuestion, opt)}
                                         />
                                     )
@@ -284,16 +294,18 @@ export function RequestUserInputFooter(props: {
 
                             {isNoteExpanded ? (
                                 <div className="mt-3">
-                                    <div className="text-xs text-[var(--app-hint)] mb-1">
-                                        {t('tool.requestUserInput.noteLabel')}
-                                    </div>
+                                    {!isDedicated ? (
+                                        <div className="text-xs text-[var(--app-hint)] mb-1">
+                                            {t('tool.requestUserInput.noteLabel')}
+                                        </div>
+                                    ) : null}
                                     <textarea
                                         ref={noteRef}
-                                        aria-label={t('tool.requestUserInput.noteLabel')}
+                                        aria-label={t(isDedicated ? 'tool.otherDescription' : 'tool.requestUserInput.noteLabel')}
                                         value={currentState?.userNote ?? ''}
                                         onChange={(e) => updateUserNote(currentQuestion, e.target.value)}
                                         disabled={props.disabled || loading}
-                                        placeholder={t('tool.requestUserInput.notePlaceholder')}
+                                        placeholder={t(isDedicated ? 'tool.requestUserInput.textPlaceholder' : 'tool.requestUserInput.notePlaceholder')}
                                         className="w-full min-h-[60px] resize-y rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none focus:ring-2 focus:ring-[var(--app-button)] focus:border-transparent disabled:opacity-50"
                                     />
                                 </div>
@@ -320,17 +332,17 @@ export function RequestUserInputFooter(props: {
                             {t('tool.requestUserInput.addNote')}
                         </Button>
                     ) : null}
-                    {isAsync ? (
+                    {canDismiss ? (
                         <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             disabled={props.disabled || loading}
                             onClick={dismiss}
-                            title={t('tool.requestUserInput.dismissHint')}
+                            title={isDedicated ? undefined : t('tool.requestUserInput.dismissHint')}
                             className={askUserQuestionNavButtonClassName}
                         >
-                            {t('button.dismiss')}
+                            {t(isDedicated ? 'button.cancel' : 'button.dismiss')}
                         </Button>
                     ) : null}
                     {questions.length > 1 ? (

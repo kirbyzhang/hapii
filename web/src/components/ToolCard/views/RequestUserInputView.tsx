@@ -1,5 +1,6 @@
 import type { ToolViewProps } from '@/components/ToolCard/views/_all'
 import {
+    isDedicatedRequestUserInput,
     parseRequestUserInputInput,
     parseRequestUserInputAnswers,
     requestUserInputOptions
@@ -27,6 +28,7 @@ function parseResultAsAnswers(result: unknown): unknown {
 export function RequestUserInputView(props: ToolViewProps) {
     const { t } = useTranslation()
     const parsed = parseRequestUserInputInput(props.block.tool.input)
+    const isDedicated = isDedicatedRequestUserInput(props.block.tool.name, props.block.tool.input)
     const questions = parsed.questions
     // Try permission.answers first (live), fall back to tool.result (history)
     const rawAnswers = props.block.tool.permission?.answers ?? parseResultAsAnswers(props.block.tool.result) ?? undefined
@@ -50,8 +52,8 @@ export function RequestUserInputView(props: ToolViewProps) {
                 return (
                     <div key={q.id} className="rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
                         {q.question ? (
-                            <div>
-                                <MarkdownRenderer content={q.question} />
+                            <div className={isDedicated ? 'whitespace-pre-wrap break-words' : undefined}>
+                                {isDedicated ? q.question : <MarkdownRenderer content={q.question} />}
                             </div>
                         ) : null}
 
@@ -82,6 +84,7 @@ export function RequestUserInputView(props: ToolViewProps) {
                             <div className="mt-3 flex flex-col gap-1">
                                 {options.map((opt, optIdx) => {
                                     const isSelected = answer?.selected.includes(opt.label) ?? false
+                                    const label = opt.isOther ? t(isDedicated ? 'tool.other' : 'tool.requestUserInput.otherLabel') : opt.label
 
                                     return (
                                         <div
@@ -106,16 +109,18 @@ export function RequestUserInputView(props: ToolViewProps) {
                                                 )}
                                                 <div className="min-w-0 flex-1">
                                                     <div className={cn(
-                                                        "[&_.aui-md]:text-sm",
-                                                        isSelected
-                                                            ? "[&_.aui-md]:text-emerald-700 dark:[&_.aui-md]:text-emerald-300 [&_.aui-md]:font-medium"
-                                                            : "[&_.aui-md]:text-[var(--app-fg)]"
+                                                        isDedicated
+                                                            ? "whitespace-pre-wrap break-words text-sm"
+                                                            : "[&_.aui-md]:text-sm [&_.aui-md]:text-[var(--app-fg)]",
+                                                        isSelected && (isDedicated
+                                                            ? "font-medium text-emerald-700 dark:text-emerald-300"
+                                                            : "[&_.aui-md]:text-emerald-700 dark:[&_.aui-md]:text-emerald-300 [&_.aui-md]:font-medium")
                                                     )}>
-                                                        <MarkdownRenderer content={opt.isOther ? t('tool.requestUserInput.otherLabel') : opt.label} />
+                                                        {isDedicated ? label : <MarkdownRenderer content={label} />}
                                                     </div>
                                                     {opt.description ? (
-                                                        <div className="mt-0.5 [&_.aui-md]:text-xs [&_.aui-md]:text-[var(--app-hint)]">
-                                                            <MarkdownRenderer content={opt.description} />
+                                                        <div className={isDedicated ? 'mt-0.5 whitespace-pre-wrap break-words text-xs text-[var(--app-hint)]' : 'mt-0.5 [&_.aui-md]:text-xs [&_.aui-md]:text-[var(--app-hint)]'}>
+                                                            {isDedicated ? opt.description : <MarkdownRenderer content={opt.description} />}
                                                         </div>
                                                     ) : null}
                                                 </div>

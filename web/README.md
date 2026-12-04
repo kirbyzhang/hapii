@@ -50,7 +50,7 @@ See `src/router.tsx` for route definitions.
 - `/settings` - Settings category hub (mobile) and responsive master-detail shell.
 - `/settings/general` - Language preferences.
 - `/settings/display` - Appearance, typography, colors, and session list preferences.
-- `/settings/chat` - Message input, concise view, tool card, and conversation color preferences.
+- `/settings/chat` - Message input, chat view, tool card, and conversation color preferences.
 - `/settings/voice` - Everyday voice assistant preferences.
 - `/settings/voice/voices` - Full-page voice picker.
 - `/settings/voice/advanced` - Voice persona, tuning, and diagnostics.
@@ -90,7 +90,7 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 ### Chat interface (`src/components/SessionChat.tsx`)
 
 - Message thread with infinite scroll.
-- Concise view (header toggle or `/settings/chat`, per device): shows only user input and each round's final reply (`src/chat/conciseView.ts`). Permission requests, questions, plan proposals, user shell commands, and errors stay visible; the full thread returns while a search target is active.
+- Chat view (header chat-view button opens a three-way switch for Full / Concise / Verbose, or choose in `/settings/chat`, per device): Concise shows user input and each round's final reply; Verbose also keeps the agent's progress updates while hiding tool calls and reasoning (`src/chat/conciseView.ts`). Both filtered views keep permission requests, questions, plan proposals, user shell commands, and errors visible; the full thread returns while a search target is active.
 - Composer for sending messages.
 - Composer send shortcut: Alt+S (independent of the Enter behavior setting).
 - A collapsible **Awaiting your reply** section above the composer collects all live non-blocking `request_user_input` questions, including those outside the loaded transcript. Answer there or dismiss individual questions without sending an answer or stopping the agent. Collapsing preserves drafts; blocking permissions retain their existing controls.

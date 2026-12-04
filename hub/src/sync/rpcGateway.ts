@@ -117,6 +117,13 @@ export class PermissionRequestNotFoundError extends Error {
     }
 }
 
+export class PermissionInvalidAnswersError extends Error {
+    constructor() {
+        super('Some answers are missing or invalid. Check the form and submit again.')
+        this.name = 'PermissionInvalidAnswersError'
+    }
+}
+
 // Matches on the specific shared message rather than treating any error on
 // the Permission RPC method as "not found" — a future, unrelated throw in
 // handlePermissionResponse's success path should surface as a genuine error,
@@ -189,6 +196,9 @@ export class RpcGateway {
         })
         if (isPermissionRequestNotFoundResponse(response)) {
             throw new PermissionRequestNotFoundError(requestId)
+        }
+        if (response && typeof response === 'object' && 'code' in response && response.code === 'invalid_answers') {
+            throw new PermissionInvalidAnswersError()
         }
     }
 

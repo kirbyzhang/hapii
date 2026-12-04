@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
+import { useChatViewMode } from '@/hooks/useChatViewMode'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast } from '@/lib/toast-context'
 import { resolveSessionHeaderMachineLabel, SessionHeader } from './SessionHeader'
@@ -95,6 +96,60 @@ describe('resolveSessionHeaderMachineLabel', () => {
 })
 
 describe('SessionHeader', () => {
+    it('opens the three-way chat view from its icon and keeps direct selection in the popover', async () => {
+        const session = baseSession()
+        function HeaderWithChatView() {
+            const { chatViewMode, setChatViewMode } = useChatViewMode()
+            return <SessionHeader session={session} onBack={vi.fn()} api={null}
+                chatViewMode={chatViewMode} onChangeChatViewMode={setChatViewMode} />
+        }
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider><HeaderWithChatView /></I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        const trigger = screen.getByRole('button', { name: 'Chat view: Full' })
+        expect(screen.queryByRole('radiogroup', { name: 'Chat view' })).not.toBeInTheDocument()
+        expect(trigger).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(trigger)
+        expect(trigger).toHaveAttribute('aria-expanded', 'true')
+        const full = screen.getByRole('radio', { name: 'Full' })
+        const concise = screen.getByRole('radio', { name: 'Concise' })
+        const verbose = screen.getByRole('radio', { name: 'Verbose' })
+        expect(screen.getByRole('radiogroup', { name: 'Chat view' })).toBeInTheDocument()
+        expect(full).toBeChecked()
+        fireEvent.click(verbose)
+        expect(verbose).toBeChecked()
+        expect(concise).not.toBeChecked()
+        expect(localStorage.getItem('hapi-concise-chat-mode')).toBe('verbose')
+        fireEvent.click(verbose)
+        expect(verbose).toBeChecked()
+        fireEvent.click(full)
+        expect(full).toBeChecked()
+        expect(localStorage.getItem('hapi-concise-chat-mode')).toBeNull()
+        fireEvent.click(concise)
+        expect(concise).toBeChecked()
+        expect(full).not.toBeChecked()
+        expect(verbose).not.toBeChecked()
+        fireEvent.click(full)
+        fireEvent.keyDown(full, { key: 'Escape' })
+        await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Chat view' })).not.toBeInTheDocument())
+        expect(trigger).toHaveAttribute('aria-expanded', 'false')
+        await waitFor(() => expect(trigger).toHaveFocus())
+        fireEvent.click(trigger)
+        expect(screen.getByRole('radio', { name: 'Full' })).toBeChecked()
+        for (const shiftKey of [false, true]) {
+            fireEvent.keyDown(screen.getByRole('radio', { name: 'Full' }), { key: 'Tab', shiftKey })
+            await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Chat view' })).not.toBeInTheDocument())
+            await waitFor(() => expect(trigger).toHaveFocus())
+            fireEvent.click(trigger)
+        }
+    })
+
     it('does not offer manual Codex sync while the HAPI session is active', () => {
         const api = {
             getMachines: vi.fn().mockResolvedValue({ machines: [] }),

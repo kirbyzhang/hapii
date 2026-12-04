@@ -1,9 +1,11 @@
 import {
     classifyKind,
+    currentRequestEntries,
     type AgentStateRequest,
     type PendingRequestKind
 } from '@hapi/protocol'
 import type { AgentState } from '@/types/api'
+import { isDedicatedRequestUserInput } from '@/components/ToolCard/requestUserInput'
 
 export type PendingRequestEntry = {
     id: string
@@ -11,6 +13,17 @@ export type PendingRequestEntry = {
     kind: PendingRequestKind
     createdAt: number
     arguments: unknown
+}
+
+export function getChatPendingRequestEntries(agentState: AgentState | null | undefined, lastUserMessageAt?: number) {
+    const entries = new Map(currentRequestEntries(agentState, lastUserMessageAt))
+    for (const [id, request] of Object.entries(agentState?.requests ?? {})) {
+        // A queued user message leaves a blocking form active until the runtime closes it.
+        if (isDedicatedRequestUserInput(request.tool, request.arguments)) {
+            entries.set(id, request)
+        }
+    }
+    return Array.from(entries)
 }
 
 /** Pending requests in the order they arrived, with a stable id tie-breaker. */
@@ -50,13 +63,13 @@ export function getPendingRequestReferenceId(requestId: string, request: AgentSt
     return request.toolCallId?.trim() || requestId
 }
 
-/** Choose the live question panel for async input, otherwise the correlated tool card. */
+/** Select the live question panel or the correlated tool card. */
 export function getPendingRequestNavigationTarget(
     requestId: string,
     request: AgentStateRequest,
-    isAsyncInput: boolean
+    usesQuestionPanel: boolean
 ): PendingRequestNavigationTarget {
-    if (isAsyncInput) return { kind: 'async' }
+    if (usesQuestionPanel) return { kind: 'async' }
     return {
         kind: 'message',
         messageId: `tool-call:${getPendingRequestReferenceId(requestId, request)}`,

@@ -6,6 +6,23 @@ import type { PiAgentEvent } from './types';
 const ONE_PX_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('convertPiEvent', () => {
+    it('bounds the chat preview of a large Oh My Pi tool result and retains its status', () => {
+        const output = 'start\n' + '字'.repeat(1_300_000) + '\nend';
+        const event = {
+            type: 'tool_execution_end',
+            toolCallId: 'large-result',
+            toolName: 'bash',
+            result: { content: [{ type: 'text', text: output }] },
+            isError: false,
+        } as PiAgentEvent;
+        const [message] = convertPiEvent(event, 'omp');
+        expect(message).toMatchObject({ type: 'tool_result', id: 'large-result', status: 'completed' });
+        if (message?.type !== 'tool_result') throw new Error('Expected tool result');
+        expect(Buffer.byteLength(String(message.output))).toBeLessThan(1024 * 1024);
+        expect(message.output).toMatch(/^start\n.*output shortened.*\n.*end$/s);
+        expect(convertPiEvent(event)[0]).toMatchObject({ output });
+    });
+
     it('renders nested Pi tool-result images while preserving failure status', () => {
         const result = convertPiEvent({
             type: 'tool_execution_end',

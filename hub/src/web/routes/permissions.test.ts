@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
-import { PermissionRequestNotFoundError } from '../../sync/rpcGateway'
+import { PermissionInvalidAnswersError, PermissionRequestNotFoundError } from '../../sync/rpcGateway'
 import { createPermissionsRoutes } from './permissions'
 
 function createSession(): Session {
@@ -93,6 +93,21 @@ describe('permissions routes (tiann/hapi#1735)', () => {
         })
         expect(res.status).toBe(409)
         expect(await res.json()).toEqual({ error: 'Permission request is no longer active: request-1' })
+    })
+
+    it('returns 422 when the CLI rejects form answers and accepts a corrected reply', async () => {
+        const app = createApp({
+            approvePermission: async (_session, _request, _mode, _allowTools, _decision, answers) => {
+                if (!answers?.q0) throw new PermissionInvalidAnswersError()
+            }
+        })
+        const approve = (answers: Record<string, string[]>) => app.request('/api/sessions/session-1/permissions/request-1/approve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ answers })
+        })
+        expect((await approve({})).status).toBe(422)
+        expect((await approve({ q0: ['Alpha'] })).status).toBe(200)
     })
 
     it('404s for a request id the session has never heard of, without calling the engine', async () => {

@@ -658,7 +658,7 @@ function ToolCardInner(props: ToolCardProps) {
                             disabled={props.disabled}
                             onDone={props.onDone}
                         />
-                    ) : isRequestUserInput && permission?.status === 'pending' ? (
+                    ) : isRequestUserInput && permission?.status === 'pending' && showsPermissionFooter ? (
                         <RequestUserInputFooter
                             api={props.api}
                             sessionId={props.sessionId}

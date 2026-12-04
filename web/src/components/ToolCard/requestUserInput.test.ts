@@ -107,6 +107,52 @@ describe('MCP URL request user input', () => {
         })
     })
 
+    it('round-trips dedicated text fields verbatim while trimming Other notes', () => {
+        const { questions } = parseRequestUserInputInput({
+            presentation: 'questions-panel',
+            questions: [
+                { id: 'text', prefill: '  x  ' },
+                { id: 'empty', required: false },
+                { id: 'blank', required: false },
+                { id: 'choice', isOther: true, options: [{ label: 'A' }] }
+            ]
+        })
+        const state = {
+            text: { selected: [], userNote: questions[0]!.prefill! },
+            empty: { selected: [], userNote: '' },
+            blank: { selected: [], userNote: '  ' },
+            choice: { selected: [REQUEST_USER_INPUT_OTHER], userNote: '  custom  ' }
+        }
+
+        expect(isRequestUserInputQuestionAnswered(questions[0]!, state.blank, true)).toBe(false)
+        expect(isRequestUserInputQuestionAnswered(questions[1]!, state.empty, true)).toBe(true)
+        const formatted = formatRequestUserInputAnswers(state, questions)
+        expect(formatted).toEqual({ answers: {
+            text: { answers: ['user_note:   x  '] },
+            empty: { answers: ['user_note: '] },
+            blank: { answers: ['user_note:   '] },
+            choice: { answers: [REQUEST_USER_INPUT_OTHER, 'user_note: custom'] }
+        } })
+        expect(parseRequestUserInputAnswers(formatted, questions)).toEqual({
+            ...state,
+            choice: { ...state.choice, userNote: 'custom' }
+        })
+    })
+
+    it('continues to trim non-dedicated text answers and omit empty notes', () => {
+        const { questions } = parseRequestUserInputInput({
+            questions: [{ id: 'text' }, { id: 'empty', required: false }]
+        })
+
+        expect(formatRequestUserInputAnswers({
+            text: { selected: [], userNote: '  x  ' },
+            empty: { selected: [], userNote: '  ' }
+        }, questions)).toEqual({ answers: {
+            text: { answers: ['user_note: x'] },
+            empty: { answers: [] }
+        } })
+    })
+
     it('parses an option beginning with user_note as a selection before metadata', () => {
         const question = parseRequestUserInputInput({
             questions: [{

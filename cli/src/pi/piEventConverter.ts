@@ -8,6 +8,12 @@ import {
 } from './schemas';
 import type { PiAgentEvent, PiContextUsage, PiTurnEndEvent, PiUsage } from './types';
 
+function previewOmpToolValue(value: unknown): unknown {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    if (text === undefined || Buffer.byteLength(text) <= 1024 * 1024) return value;
+    return `${text.slice(0, 48 * 1024)}\n… [output shortened in HAPIi; full record in Oh My Pi] …\n${text.slice(-12 * 1024)}`;
+}
+
 function hasMeaningfulUsage(usage: PiUsage | undefined): usage is PiUsage {
     return usage !== undefined && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0;
 }
@@ -68,7 +74,10 @@ export function splitPiToolResult(result: unknown): { text: string; images: unkn
 }
 
 /** Converts validated Pi lifecycle events to HAPI chat messages. */
-export function convertPiEvent(event: PiAgentEvent): AgentMessage[] {
+export function convertPiEvent(event: PiAgentEvent, backend?: 'pi' | 'omp'): AgentMessage[] {
+    // RPC v2 keeps native history available in full. Bound the separate
+    // chat projection so a large tool result cannot overflow the Hub socket.
+    const preview = (value: unknown) => backend === 'omp' ? previewOmpToolValue(value) : value;
     switch (event.type) {
         case 'tool_execution_start': {
             const parsed = PiToolExecutionStartEventSchema.safeParse(event);
@@ -77,7 +86,7 @@ export function convertPiEvent(event: PiAgentEvent): AgentMessage[] {
                 type: 'tool_call',
                 id: parsed.data.toolCallId,
                 name: parsed.data.toolName,
-                input: parsed.data.args,
+                input: preview(parsed.data.args),
                 status: 'in_progress',
             }];
         }
@@ -88,9 +97,9 @@ export function convertPiEvent(event: PiAgentEvent): AgentMessage[] {
                 type: 'tool_call',
                 id: parsed.data.toolCallId,
                 name: parsed.data.toolName,
-                input: parsed.data.args,
+                input: preview(parsed.data.args),
                 status: 'in_progress',
-                progress: parsed.data.partialResult,
+                progress: preview(parsed.data.partialResult),
             }];
         }
         case 'tool_execution_end': {
@@ -103,7 +112,7 @@ export function convertPiEvent(event: PiAgentEvent): AgentMessage[] {
                 return [{
                     type: 'tool_result',
                     id: toolCallId,
-                    output: result,
+                    output: preview(result),
                     status: isError ? 'failed' : 'completed',
                 }];
             }
@@ -111,7 +120,7 @@ export function convertPiEvent(event: PiAgentEvent): AgentMessage[] {
             const messages: AgentMessage[] = [{
                 type: 'tool_result',
                 id: toolCallId,
-                output: split.text,
+                output: preview(split.text),
                 status: isError ? 'failed' : 'completed',
             }];
 

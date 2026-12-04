@@ -4,12 +4,13 @@ import React from 'react'
 
 // ReasoningGroup consumes assistant-ui message state. Mock it so the message
 // status and per-part status can be controlled per test.
-const { mockMessage, onNestedScrollFollowChange } = vi.hoisted(() => ({
+const { mockMessage, mockMetadata, onNestedScrollFollowChange } = vi.hoisted(() => ({
     mockMessage: {
         status: null as { type: string } | null,
         content: [] as { type: string }[],
         parts: [] as { type: string; status: { type: string } }[],
     },
+    mockMetadata: { flavor: null as string | null },
     onNestedScrollFollowChange: vi.fn(),
 }))
 
@@ -38,7 +39,7 @@ vi.mock('@/components/assistant-ui/markdown-text', () => ({
 }))
 
 vi.mock('@/components/AssistantChat/context', () => ({
-    useOptionalHappyChatContext: () => ({ onNestedScrollFollowChange }),
+    useOptionalHappyChatContext: () => ({ metadata: mockMetadata, onNestedScrollFollowChange }),
 }))
 
 import { Reasoning, ReasoningGroup } from './reasoning'
@@ -83,6 +84,7 @@ describe('ReasoningGroup', () => {
         mockMessage.status = null
         mockMessage.content = []
         mockMessage.parts = []
+        mockMetadata.flavor = null
         onNestedScrollFollowChange.mockReset()
         vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
             callback(0)
@@ -105,7 +107,8 @@ describe('ReasoningGroup', () => {
         expect(scroll.tabIndex).toBe(0)
     })
 
-    it('auto-expands while streaming', () => {
+    it('auto-expands while streaming for Pi with the default preference', () => {
+        mockMetadata.flavor = 'pi'
         const { container, rerender } = renderGroup()
         setStreaming()
         rerender(
@@ -114,6 +117,30 @@ describe('ReasoningGroup', () => {
             </ReasoningGroup>
         )
         expect(isCollapsed(container)).toBe(false)
+    })
+
+    it('keeps new Oh My Pi reasoning collapsed while streaming and allows manual expansion', () => {
+        mockMetadata.flavor = 'omp'
+        setStreaming()
+        const { container, rerender } = renderGroup()
+        const toggle = screen.getByRole('button', { name: 'Reasoning' })
+
+        expect(isCollapsed(container)).toBe(true)
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(container.querySelector('.animate-pulse')).toBeInTheDocument()
+
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+        rerender(<ReasoningGroup><div>more thinking text</div></ReasoningGroup>)
+        expect(isCollapsed(container)).toBe(false)
+        expect(screen.getByText('more thinking text')).toBeInTheDocument()
+
+        setHydratedReasoning()
+        rerender(<ReasoningGroup><div>more thinking text</div></ReasoningGroup>)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        fireEvent.click(toggle)
+        expect(isCollapsed(container)).toBe(true)
     })
 
     it('stays collapsed while streaming when the preference is enabled', () => {

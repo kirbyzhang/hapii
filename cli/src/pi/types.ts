@@ -108,6 +108,12 @@ export type PiExtensionUiRequest =
     | {
         type: 'extension_ui_request';
         id: string;
+        method: 'form';
+        html: string;
+    }
+    | {
+        type: 'extension_ui_request';
+        id: string;
         method: 'notify';
         message: string;
         notifyType?: 'info' | 'warning' | 'error';
@@ -142,6 +148,7 @@ export type PiExtensionUiRequest =
 
 export type PiExtensionUiResponse =
     | { type: 'extension_ui_response'; id: string; value: string }
+    | { type: 'extension_ui_response'; id: string; data: Record<string, string | number | string[]> }
     | { type: 'extension_ui_response'; id: string; confirmed: boolean }
     | { type: 'extension_ui_response'; id: string; cancelled: true };
 

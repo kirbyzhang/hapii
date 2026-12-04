@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import type { NormalizedMessage } from '@/chat/types'
 import { reduceChatBlocks } from '@/chat/reducer'
 import { buildVisibleChatBlocks, type VisibleChatBlock } from '@/chat/toolGroups'
+import { filterConciseChatBlocks } from '@/chat/conciseView'
 import { countUnseenBlocks, createUnseenWatermark } from '@/chat/unseenBlocks'
 
 const BASE_AT = 1_700_000_000_000
@@ -105,6 +106,16 @@ function visible(
 }
 
 describe('countUnseenBlocks', () => {
+    it('counts separate verbose responses but not their invisible boundary', () => {
+        const messages: NormalizedMessage[] = [userMsg('u', 'go', BASE_AT), agentText('progress', 'working', BASE_AT + 1),
+            { id: 'compact', localId: null, createdAt: BASE_AT + 2, role: 'event', isSidechain: false,
+                content: { type: 'compact-summary', summary: 'context' } }, agentText('final', 'done', BASE_AT + 3)]
+        const blocks = buildVisibleChatBlocks(filterConciseChatBlocks(reduceChatBlocks(messages, null).blocks, { showProgress: true }), { hasMoreMessages: false })
+        expect(blocks).toHaveLength(4)
+        expect(countUnseenBlocks(blocks, createUnseenWatermark(blocks.slice(0, 1)))).toBe(2)
+        expect(countUnseenBlocks(blocks, createUnseenWatermark(blocks.slice(0, 2)))).toBe(1)
+    })
+
     it('returns 0 without a watermark', () => {
         const blocks = visible([userMsg('u1', 'hi', BASE_AT)])
         expect(countUnseenBlocks(blocks, null)).toBe(0)

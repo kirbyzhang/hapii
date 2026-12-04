@@ -7,7 +7,7 @@ import { Spinner } from '@/components/Spinner'
 import { getPermissionReplyStyle } from '@hapi/protocol'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
-import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
+import { isDedicatedRequestUserInput, shouldShowInQuestionsPanel } from '@/components/ToolCard/requestUserInput'
 
 function isToolAllowedForSession(toolName: string, toolInput: unknown, allowedTools: string[] | undefined): boolean {
     if (!allowedTools || allowedTools.length === 0) return false
@@ -55,11 +55,11 @@ function formatPermissionSummary(permission: ToolPermission, toolName: string, t
  */
 export function permissionFooterContent(permission: ToolPermission | undefined, toolName: string, toolInput: unknown): 'controls' | 'status' | 'reason' | null {
     if (!permission) return null
-    if (permission.status === 'pending') return 'controls'
+    if (permission.status === 'pending') return isDedicatedRequestUserInput(toolName, toolInput) ? null : 'controls'
     if (permission.status === 'resolved') return 'status'
-    // A canceled optional question loses its form, so its history needs a visible
+    // A canceled question in the panel loses its form, so its history needs a visible
     // outcome even without a reason. "Canceled" also covers runtime withdrawal.
-    if (permission.status === 'canceled' && isAsyncRequestUserInput(toolName, toolInput)) return 'status'
+    if (permission.status === 'canceled' && shouldShowInQuestionsPanel(toolName, toolInput)) return 'status'
     // Keep the thread minimal: approval is already reflected by tool state/icon.
     if ((permission.status === 'denied' || permission.status === 'canceled') && permission.reason) return 'reason'
     return null

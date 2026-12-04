@@ -326,6 +326,8 @@ export type AgentEventBlock = {
     invokedAt?: number | null
     model?: string | null
     event: AgentEvent
+    /** Local projection marker: preserve response separation without rendering the event. */
+    boundaryOnly?: boolean
     meta?: unknown
 }
 

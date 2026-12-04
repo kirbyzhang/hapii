@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { AssistantRuntimeProvider, ThreadPrimitive } from '@assistant-ui/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveLatestCompletedBoundaryIdForView } from './SessionChat'
 import { HappyChatProvider } from './AssistantChat/context'
 import { HappyAssistantMessage } from './AssistantChat/messages/AssistantMessage'
+import { HappySystemMessage } from './AssistantChat/messages/SystemMessage'
 import { I18nProvider } from '@/lib/i18n-context'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
@@ -42,8 +43,8 @@ function context(messages: DecryptedMessage[], head: DecryptedMessage, targetMes
 }
 
 type Memory = { id: string | null; tailRevision: number; sessionId: string; canonicalBlocks: readonly ChatBlock[]; visibleBlocks: readonly VisibleChatBlock[] }
-type Props = { state: MessageWindowState; api: ApiClient; concise: boolean; search?: boolean; running?: boolean; sessionId?: string; revision?: number }
-function Pipeline({ state, api, concise, search, running = false, sessionId = state.sessionId, revision = state.tailRevision }: Props) {
+type Props = { state: MessageWindowState; api: ApiClient; concise: boolean; showProgress?: boolean; search?: boolean; running?: boolean; sessionId?: string; revision?: number }
+function Pipeline({ state, api, concise, showProgress, search, running = false, sessionId = state.sessionId, revision = state.tailRevision }: Props) {
     const prior = useRef(new Map<string, ChatBlock>())
     const canonical = useMemo(() => {
         const normalized = state.messages.map(normalizeDecryptedMessage).filter((message): message is NormalizedMessage => message !== null)
@@ -52,8 +53,8 @@ function Pipeline({ state, api, concise, search, running = false, sessionId = st
         return reconciled.blocks
     }, [state.messages])
     const canonicalSnapshot = JSON.stringify(canonical)
-    const visible = useMemo(() => buildVisibleChatBlocks(concise && !search ? filterConciseChatBlocks(canonical) : canonical,
-        { hasMoreMessages: state.hasMore }), [canonical, concise, search, state.hasMore])
+    const visible = useMemo(() => buildVisibleChatBlocks(concise && !search ? filterConciseChatBlocks(canonical, { showProgress }) : canonical,
+        { hasMoreMessages: state.hasMore }), [canonical, concise, showProgress, search, state.hasMore])
     const current = state.viewMode === 'tail' ? findLatestCompletedBoundaryId(visible, running, running ? 1 : null) : null
     const [memory, setMemory] = useState<Memory | null>(null)
     // Exercise the existing tail-only observation protocol, with real source and
@@ -74,15 +75,14 @@ function Pipeline({ state, api, concise, search, running = false, sessionId = st
         loadOlderMessagesPreservingScroll: async () => 'terminal-stop' }}>
         <output data-testid="boundary">{boundary ?? 'none'}</output>
         <output data-testid="immutable">{canonicalSnapshot === JSON.stringify(canonical) ? 'true' : 'false'}</output>
-        <ThreadPrimitive.Root><ThreadPrimitive.Messages components={{ UserMessage: () => null, AssistantMessage: HappyAssistantMessage }} /></ThreadPrimitive.Root>
+        <ThreadPrimitive.Root><ThreadPrimitive.Messages components={{ UserMessage: () => null, AssistantMessage: HappyAssistantMessage, SystemMessage: HappySystemMessage }} /></ThreadPrimitive.Root>
     </HappyChatProvider></AssistantRuntimeProvider></I18nProvider>
 }
 const sessions: string[] = []
 afterEach(() => { for (const id of sessions) clearMessageWindow(id); sessions.length = 0 })
-async function setup(work: 'tool' | 'reasoning', concise: boolean) {
+async function setup(work: 'tool' | 'reasoning', concise: boolean, current = conversation('latest', 1000, work)) {
     const id = `projection-${work}-${sessions.length}`
     sessions.push(id)
-    const current = conversation('latest', 1000, work)
     const older = conversation('older', 1, 'reasoning')
     let contextMessages = current
     const api = { getMessages: vi.fn(async () => latest(current)),
@@ -106,6 +106,52 @@ function forkAnchor(): string | null {
 }
 
 describe('completed response identity across projections and real context windows', () => {
+    it('keeps progress and the final reply on separate cards around a hidden history event in verbose view', async () => {
+        const [prompt, tool, toolResult, final] = conversation('latest', 1000, 'tool')
+        const wire = (id: string, seq: number, data: unknown): DecryptedMessage => ({
+            id, seq, localId: null, createdAt: seq * 1000,
+            content: { role: 'agent', content: { type: 'codex', data } }
+        })
+        const summary = (cost: number) => ({
+            type: 'round-summary',
+            summary: {
+                usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+                modelUsage: { 'fixture/model': { inputTokens: 100, outputTokens: 30, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+                total_cost_usd: cost, num_turns: 1, duration_ms: 1000
+            }
+        })
+        const compact = wire('between-responses', 1005, { type: 'compact-summary', summary: 'An earlier response was compacted' })
+        const current = [prompt, wire('latest-progress', 1001, { type: 'message', message: 'Checking progress' }),
+            { ...tool, seq: 1002, createdAt: 1002000 }, { ...toolResult, seq: 1003, createdAt: 1003000 },
+            wire('progress-stats', 1004, summary(0.01)), compact,
+            { ...final, seq: 1006, createdAt: 1006000 }, wire('final-stats', 1007, summary(0.02))]
+        const test = await setup('tool', false, current)
+        const finalAnchor = forkAnchor()
+        const compactAnchor = screen.getByRole('button', { name: /Context compacted/ }).closest('[id]')!.id
+
+        act(() => setMessageViewMode(test.id, 'history'))
+        test.update({ state: getMessageWindowState(test.id), concise: true, showProgress: true })
+
+        const progressCard = screen.getByText('Checking progress').closest<HTMLElement>('[data-hapi-message-role="assistant"]')!
+        const finalCard = screen.getByText('latest final answer').closest<HTMLElement>('[data-hapi-message-role="assistant"]')!
+        expect(progressCard).toHaveAttribute('data-hapi-source-message-ids', 'latest-progress')
+        expect(finalCard).toHaveAttribute('data-hapi-source-message-ids', 'latest-final')
+        expect(forkAnchor()).toBe(finalAnchor)
+        expect(document.getElementById(compactAnchor)).toBeNull()
+        fireEvent.click(within(finalCard).getByRole('button', { name: 'Message details' }))
+        expect(await screen.findByText('Cost: $0.020')).toBeInTheDocument()
+        expect(screen.queryByText('Cost: $0.010')).toBeNull()
+        fireEvent.click(within(finalCard).getByRole('button', { name: 'Message details' }))
+
+        test.update({ search: true })
+        await test.load(current, compact.id)
+        expect(document.getElementById(compactAnchor)).toBeInTheDocument()
+        expect(forkAnchor()).toBe(finalAnchor)
+        test.update({ search: false })
+        expect(document.getElementById(compactAnchor)).toBeNull()
+        expect(forkAnchor()).toBe(finalAnchor)
+    })
+
     it('preserves current Fork through full tail → history → concise off/on on the same actual runtime card', async () => {
         const test = await setup('tool', false)
         const before = forkAnchor()

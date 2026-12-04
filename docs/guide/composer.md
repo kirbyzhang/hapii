@@ -140,11 +140,17 @@ On Android, context remaining is shown in the session settings sheet under **Con
 
 For Claude, Codex, OpenCode, and Antigravity, a reply's **Message details** (the info icon) include the round's duration, turn count, and generation rate in tokens per second. The rate is measured over generation time, excluding time spent running tools.
 
-## Concise view (web)
+## Chat view (web)
 
-Long tasks can bury the conversation under tool calls. **Concise view** shows only your messages and each round's final reply. Tool calls, reasoning, and progress updates are hidden; permission requests, questions, plan proposals, and errors stay visible.
+Choose how much of the conversation to show:
 
-Toggle it from the session header or **Settings → Chat → Concise view**. It is off by default and saved per device.
+- **Full** shows the entire conversation, including tool calls and reasoning.
+- **Concise** shows your messages and each round's final reply, hiding tool calls, reasoning, and progress updates.
+- **Verbose** also shows what the agent says while working, while keeping tool calls and reasoning hidden.
+
+Concise and Verbose both keep permission requests, questions, plan proposals, user shell commands, and errors visible. Searching for a message temporarily shows the full conversation.
+
+Click the chat-view icon in the session header, then select **Full**, **Concise**, or **Verbose** directly with the three-way switch in its popover, or choose a mode under **Settings → Chat → Chat view**. Full is the default; your choice is saved per device.
 
 ## Other composer features
 
