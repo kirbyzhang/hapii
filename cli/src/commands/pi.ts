@@ -3,6 +3,7 @@ import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
+import { Flavors } from '@hapi/protocol/modes'
 import { parseRemoteAgentCommandOptions } from './agentCommandOptions'
 import type { PiBackend } from '@/agent/agentLaunchCommand'
 
@@ -13,7 +14,11 @@ function rpcCommand(backend: PiBackend): CommandDefinition {
         run: async ({ commandArgs }) => {
             try {
                 // Neither RPC wrapper exposes a HAPI permission mode.
-                const options = parseRemoteAgentCommandOptions(commandArgs, [], backend === 'omp' ? ['remote'] : ['local', 'remote'], backend === 'omp')
+                const options = parseRemoteAgentCommandOptions(
+                    commandArgs,
+                    Flavors[backend],
+                    backend === 'omp' ? { startingModes: ['remote'], allowServiceTier: true } : {}
+                )
 
                 await initializeToken()
                 await maybeAutoStartServer()

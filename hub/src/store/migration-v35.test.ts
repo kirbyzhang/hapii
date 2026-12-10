@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 describe('Store V34->V35 usage parser migration', () => {
     it('rolls back the parser column when cache clearing fails, then retries once without clearing fresh cache', () => {
@@ -46,7 +46,7 @@ describe('Store V34->V35 usage parser migration', () => {
             db = new Database(path, { readwrite: true, strict: true })
             expect(columns().find(column => column.name === 'parser_version')?.dflt_value).toBe('2')
             expect(db.prepare('SELECT COUNT(*) AS count FROM usage_scan_state').get()).toEqual({ count: 0 })
-            expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 38 })
+            expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_VERSION })
             expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_redirects'").get())
                 .toEqual({ name: 'session_redirects' })
             expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_session_redirects_namespace_new'").get())
