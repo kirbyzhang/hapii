@@ -36,6 +36,7 @@ import { backoff } from '@/utils/time'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
+import { registerExternalFileDownloadHandlers } from '../modules/common/externalFileDownloads'
 import { registerWorkspaceFileHandlers } from '../modules/common/workspaceFileHandlers'
 import { setAgyCatalogChangeListener } from '../modules/common/agyModels'
 import {
@@ -85,8 +86,9 @@ import { cursorLocalSessionSource } from '../modules/common/localSessions/source
 import { buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
 import { collectMachineHealth } from '@/utils/machineHealth'
 import { inspectCursorChatStore } from '@/cursor/cursorChatStoreStatus'
+import { inspectClaudeTranscript } from '@/claude/utils/claudeCheckSession'
 import { homedir } from 'node:os'
-import type { CursorChatStoreStatus } from '@hapi/protocol/apiTypes'
+import type { ClaudeTranscriptStatus, CursorChatStoreStatus } from '@hapi/protocol/apiTypes'
 import { MachinePathPolicy } from './machinePathPolicy'
 import { getAgentAvailabilityResponse } from '@/agent/agentAvailability'
 import {
@@ -121,6 +123,12 @@ interface ListMachineDirectoryRequest {
 interface CursorChatStoreStatusRequest {
     workspacePath: string
     cursorSessionId: string
+    homeDir?: string
+}
+
+interface ClaudeTranscriptStatusRequest {
+    workspacePath: string
+    claudeSessionId: string
     homeDir?: string
 }
 
@@ -190,6 +198,7 @@ export class ApiMachineClient {
     private primaryEntryRetryTimer: ReturnType<typeof setTimeout> | null = null
     private rpcHandlerManager: RpcHandlerManager
     private readonly usageQueryService: UsageQueryService
+    private readonly closeExternalFileDownloads: () => void
 
     private readonly pathPolicy: MachinePathPolicy
 
@@ -215,6 +224,7 @@ export class ApiMachineClient {
             resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
             isWithinSpawnRoots: (path) => this.pathPolicy.isWithinSpawnRoots(path),
         })
+        this.closeExternalFileDownloads = registerExternalFileDownloadHandlers(this.rpcHandlerManager, this.pathPolicy)
 
         // Only the machine daemon answers `<machineId>:listAgyModels`, so it is
         // the one process that can tell the hub its catalog moved.
@@ -301,6 +311,18 @@ export class ApiMachineClient {
                     home: recordedHome || homedir(),
                     workspacePath: typeof params?.workspacePath === 'string' ? params.workspacePath : '',
                     cursorSessionId: typeof params?.cursorSessionId === 'string' ? params.cursorSessionId : ''
+                })
+            }
+        )
+
+        this.rpcHandlerManager.registerHandler<ClaudeTranscriptStatusRequest, ClaudeTranscriptStatus>(
+            RPC_METHODS.ClaudeTranscriptStatus,
+            async (params) => {
+                const recordedHome = typeof params?.homeDir === 'string' ? params.homeDir.trim() : ''
+                return inspectClaudeTranscript({
+                    home: recordedHome || undefined,
+                    workspacePath: typeof params?.workspacePath === 'string' ? params.workspacePath : '',
+                    sessionId: typeof params?.claudeSessionId === 'string' ? params.claudeSessionId : ''
                 })
             }
         )
@@ -695,6 +717,9 @@ export class ApiMachineClient {
                         errorMessage: result.errorMessage,
                         code: result.code,
                         agent: result.agent,
+                        // Only an explicit false lets the hub delete the
+                        // preallocated stub; omitted means a child may exist.
+                        ...(result.childStarted === false ? { childStarted: false } : {}),
                     }
             }
         })
@@ -892,8 +917,12 @@ export class ApiMachineClient {
             this.stopKeepAlive()
         })
 
-        this.socket.on('rpc-request', async (data: { method: string; params: string }, callback: (response: string) => void) => {
+        this.socket.on('rpc-request', async (data: { method: string; params: string; requestId?: string }, callback: (response: string) => void) => {
             callback(await this.rpcHandlerManager.handleRequest(data))
+        })
+
+        this.socket.on('rpc-cancel', ({ requestId }) => {
+            this.rpcHandlerManager.cancelRequest(requestId)
         })
 
         this.socket.on('update', (data: Update) => {
@@ -1049,6 +1078,7 @@ export class ApiMachineClient {
     }
 
     shutdown(): void {
+        this.closeExternalFileDownloads()
         this.stopKeepAlive()
         this.clearPrimaryEntryRetryTimer()
         // The listener holds this client, and the socket is about to close.

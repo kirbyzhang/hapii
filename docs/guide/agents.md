@@ -40,17 +40,17 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | Claude Code | ✓ | ✓ | Fork current point | ✓ | ✓ |
 | Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
 | Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
-| Grok Build | — | ✓ | Probed | — | — |
+| Grok Build | ✓ | ✓ | Probed | — | — |
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
 | DeepSeek Harness | — | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
-| Pi | ✓ | ✓ | Probed | — | ✓ |
+| Pi | ✓ | ✓ | Probed | ✓ | ✓ |
 | Oh My Pi | ✓ | ✓ | — | — | ✓ |
 
 - **Steer** delivers a queued message into the running turn instead of waiting for it to end. See [Composer](./composer.md).
-- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code or Codex conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
+- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code, Codex or Pi conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
 - **Import local history** brings sessions started outside HAPI into the session list. See [Import local sessions](./import-local-sessions.md).
 
 Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavors.ts`, and the per-agent history capabilities in `shared/src/conversationHistory.ts`.
@@ -124,7 +124,11 @@ Local images are read through the authenticated session file API. The referenced
 
 Reachable HTTP(S) images load directly in the browser. The 10 MiB session-file limit applies to local images, not remote image URLs.
 
-In Web/PWA, successfully loaded Markdown images can be clicked, tapped, or opened from the keyboard to launch the same zoomable fullscreen viewer used by `display_image`. Images keep their inline presentation and `no-referrer` behavior. Loading and failed-image fallbacks do not open a viewer.
+In Web/PWA, successfully loaded Markdown images can be clicked, tapped, or opened from the keyboard to launch the same zoomable fullscreen viewer used by `display_image`. Images keep their inline presentation and `no-referrer` behavior. Loading and failed-image fallbacks do not open a viewer. Failed images explain whether the file is missing, too large, unsupported, inaccessible, or temporarily unavailable. Recoverable failures offer a Retry action; unsafe or out-of-workspace paths do not.
+
+#### Downloading large files outside the workspace
+
+In Web/PWA, open an external file link and check the runner, resolved path, and size before confirming. The browser streams the download without the 25 MiB inline media limit. The file must be in an allowed directory on the original Linux runner. Keep the runner online and the file unchanged until the download finishes. If interrupted, open the link and confirm again.
 
 #### Using display_image
 
@@ -271,6 +275,8 @@ Tracking issue: [tiann/hapi#784](https://github.com/tiann/hapi/issues/784).
 
 HAPI can run the official Grok Build CLI locally and control the same coding session remotely from the Web/PWA.
 
+New sessions prefer unified Grok Build 2.x. If it replaced Cursor in place and is only reachable as `agent` or `cursor-agent`, HAPI uses that command and reopens the session with it. Existing sessions, including `hapi grok --resume <id>`, keep using `grok`.
+
 ### Install
 
 Install Grok Build using the official installer:
@@ -350,6 +356,8 @@ For a new local session, HAPI supplies a UUID with `grok --session-id`, so the s
 ### Fork and rewind
 
 When the Grok CLI build advertises them, HAPI uses Grok's ACP extension methods to fork the conversation (current point or from an earlier message, via `_x.ai/session/fork`) and to rewind the conversation to an earlier prompt (via `_x.ai/rewind/*`). Capabilities are probed per session, so older builds simply hide these controls.
+
+Remote **Steer** sends the queued text with `_x.ai/interject` while a normal prompt is still running, and Grok folds it into that turn. Slash commands, a waiting approval, and a message whose mode differs from the turn stay queued. A CLI build that does not implement the method leaves the message queued for the next turn.
 
 ### Model and effort controls
 
@@ -472,8 +480,12 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   Remote-only — there is no local terminal input path or PTY/TUI wrapper. MCP
   servers are loaded natively from `~/.gemini/config/mcp_config.json` or
   workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its own
-  narrowed MCP bridge exposing self-session tools (`change_title`, `session_job`,
-  `skill_lookup`). System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  MCP bridge exposing `change_title`, `session_job`, and `skill_lookup`. When
+  `agy acp` reports 1.5.27 or newer (verified with agy 1.5.26), the bridge also
+  exposes the [peer tools](./peer-sessions.md), and their calls follow the
+  permission mode like any other agy tool. Older servers get no peer tools:
+  agy 1.5.2 ran MCP calls without asking
+  ([antigravity-cli#1450](https://github.com/google-antigravity/antigravity-cli/issues/1450)). System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)
@@ -508,11 +520,22 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
   Pi sessions include a `hapi_display_image` tool for showing local PNG, JPEG, GIF, or WebP images up to 25 MiB in the chat. Images returned by Pi tools render inline even when the selected model has no vision support. The display tool also returns image bytes to Pi's model context.
 
-  On Pi versions with built-in MCP support (0.99+), HAPI also exposes its peer-session tools through Pi: `list_peers`, `inspect_peer`, `ping_peer`, and `spawn_peer`. Calls that read another session, send to it, or spawn a session require confirmation in the HAPI UI. `HAPI_DISABLE_PEER_TOOLS=1` hides the tools and keeps the disabled citation guidance in the system prompt.
+  On Pi versions with built-in MCP support (0.99+), HAPI also exposes its peer-session tools through Pi: `list_peers`, `search_peers`, `inspect_peer`, `ping_peer`, and `spawn_peer`. Calls that read another session, send to it, or spawn a session require confirmation in the HAPI UI. `HAPI_DISABLE_PEER_TOOLS=1` hides the tools and keeps the disabled citation guidance in the system prompt.
 
 - **Oh My Pi** (`hapi omp`) — select **Oh My Pi** when creating a session. The runner checks for `omp` on its `PATH`. HAPIi tracks its models and native sessions separately from Pi and imports history from the active Oh My Pi profile. Support was verified with `omp` 19.2.1. Upgrade to that version or later if startup reports missing session settlement support.
 
+  In an active session, open the model picker and choose **Refresh model list**
+  to discover newly available models without changing the current model or
+  reasoning effort. This capability was verified with Oh My Pi 19.5.1. A failed
+  refresh keeps the previous list and can be retried. Sessions already running
+  an older HAPI integration need to be reopened once to load this feature;
+  refreshing the browser alone cannot update the running integration.
+
   The web app offers Fast Mode on supported models during creation and in an active Oh My Pi session. The default creation setting uses Oh My Pi's own service tier. The chat indicates when Fast Mode is active, which can differ from the selected setting when the provider falls back to standard processing. Oh My Pi keeps its native tier when a session is reopened. You can also send `/fast status`, `/fast on`, or `/fast off` from chat.
+
+  In Oh My Pi 19.6.1, send `/goal Fix the failing tests` to start a persistent objective. To set a token budget at creation, use `/goal --budget 50000 Fix the failing tests`. Use `/goal` to check progress, `/goal pause` to prevent further automatic turns, `/goal resume` to continue, and `/goal drop` or `/goal clear` to remove it. Pause lets the current turn finish. Drop the old goal before starting another.
+
+  HAPIi enables native goal continuation for its OMP RPC process. Automatic turns use your configured model and can consume tokens. OMP can stop continuing when it detects no progress. On session reopen, a saved active goal returns paused, so send `/goal resume` to restart it.
 
   HAPIi supports Oh My Pi chat, models, standard confirmation dialogs, and a Questions panel in the web chat. Oh My Pi's built-in `ask` can show supported static choice and text fields there. Forms with interactive markup or unsupported fields such as password and file inputs are canceled. Native history fork and rewind need support for Oh My Pi's session transitions. [Oh My Pi RPC reference](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
 

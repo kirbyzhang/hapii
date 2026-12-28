@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { toSessionSummary } from '@hapi/protocol'
 import type { Session } from '@/types/api'
-import { mergeSessionSnapshot, mergeSessionSummarySnapshot } from './sessionSnapshot'
+import { mergeSessionSummarySnapshot } from './sessionSnapshot'
+import { mergeSessionDetailSnapshot } from './sessionPatch'
 
 function session(overrides: Partial<Session> = {}): Session {
     return {
@@ -20,7 +21,7 @@ describe('pending-request snapshot coherence', () => {
             agentState: { requests: { old: oldRequest, fresh: { ...oldRequest, createdAt: 2_500 } } } })
         const incoming = session({ lastUserMessageAt: 500, agentStateVersion: 1,
             agentState: { requests: { old: oldRequest } } })
-        const merged = mergeSessionSnapshot(current, incoming)
+        const merged = mergeSessionDetailSnapshot(current, incoming)
         expect(merged.lastUserMessageAt).toBe(2_000)
         expect(merged.agentStateVersion).toBe(3)
         expect(merged.agentState).toBe(current.agentState)
@@ -37,6 +38,8 @@ describe('pending-request snapshot coherence', () => {
         expect(merged.summary.pendingRequestsCount).toBe(0)
         expect(merged.summary.pendingRequestKinds).toEqual([])
         expect(merged.summary.pendingRequests).toEqual([])
+        expect(merged.summary.pendingRequestRefs).toEqual([])
+        expect(merged.summary.pendingRequestsNewestAt).toBe(0)
         expect(merged.summary.lastUserMessageAt).toBe(2_000)
         expect(merged.needsRefetch).toBe(false)
     })

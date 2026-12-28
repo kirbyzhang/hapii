@@ -145,10 +145,30 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
         })
     })
 
-    it('renders absolute paths outside the workspace as inert', () => {
+    it('requires per-file confirmation for absolute paths outside the workspace', () => {
         expect(classifyNoSchemeHref('/etc/passwd.sh', { workspacePath: workspace })).toEqual({
-            action: 'inert',
+            action: 'external-file', path: '/etc/passwd.sh',
         })
+        expect(classifyNoSchemeHref('/mnt/data/Collect-SMB-Performance.ps1', { workspacePath: '/root' })).toEqual({
+            action: 'external-file', path: '/mnt/data/Collect-SMB-Performance.ps1',
+        })
+        expect(classifyNoSchemeHref('/mnt/data/%E6%8E%A1%E6%A8%A3%20v1.ps1#L10', { workspacePath: '/root' })).toEqual({
+            action: 'external-file', path: '/mnt/data/採樣 v1.ps1',
+        })
+        expect(classifyNoSchemeHref('/mnt/data/report.pdf%3A12', { workspacePath: '/root' })).toEqual({
+            action: 'external-file', path: '/mnt/data/report.pdf:12',
+        })
+        expect(classifyNoSchemeHref('/mnt/data/report.pdf:12:3', { workspacePath: '/root' })).toEqual({
+            action: 'external-file', path: '/mnt/data/report.pdf',
+        })
+    })
+
+    it.each([
+        '/mnt/data/../private.ps1', '/mnt/data/%2e%2e/private.ps1',
+        '/mnt/data/bad%encoding.ps1', '/mnt/data/%00hidden.ps1',
+        '/%2fother-host/report.pdf', '/mnt/data/%5csecret.ps1',
+    ])('keeps malformed external paths inert: %s', href => {
+        expect(classifyNoSchemeHref(href, { workspacePath: workspace })).toEqual({ action: 'inert' })
     })
 
     it('does not treat Windows absolute paths as repo-relative (containment required)', () => {

@@ -508,7 +508,12 @@ export class MessageService {
                 nextAfterAt: null,
                 snapshotHeadSeq: snapshotHead?.seq ?? null,
                 snapshotHeadAt: snapshotHead?.at ?? null,
-                hasMore
+                hasMore,
+                // ACCEPTED RESIDUAL (declined on #1934)
+                // COUNT(*) stays on every messages page, including empty catch-up.
+                // The scan is index-backed by idx_messages_session, and inspect
+                // already falls back to snapshotHeadSeq when totalCount is absent.
+                totalCount: this.store.messages.countMessages(sessionId)
             }
         }
     }
@@ -542,7 +547,12 @@ export class MessageService {
                     nextAfterAt: after.at,
                     snapshotHeadSeq: snapshotHead?.seq ?? null,
                     snapshotHeadAt: snapshotHead?.at ?? null,
-                    hasMore: false
+                    hasMore: false,
+                    // ACCEPTED RESIDUAL (declined on #1934)
+                    // COUNT(*) stays on every messages page, including empty catch-up.
+                    // The scan is index-backed by idx_messages_session, and inspect
+                    // already falls back to snapshotHeadSeq when totalCount is absent.
+                    totalCount: this.store.messages.countMessages(sessionId)
                 }
             }
         }
@@ -571,7 +581,12 @@ export class MessageService {
                 nextAfterAt: nextAfter.at,
                 snapshotHeadSeq: snapshotHead.seq,
                 snapshotHeadAt: snapshotHead.at,
-                hasMore
+                hasMore,
+                // ACCEPTED RESIDUAL (declined on #1934)
+                // COUNT(*) stays on every messages page, including empty catch-up.
+                // The scan is index-backed by idx_messages_session, and inspect
+                // already falls back to snapshotHeadSeq when totalCount is absent.
+                totalCount: this.store.messages.countMessages(sessionId)
             }
         }
     }
@@ -785,7 +800,15 @@ export class MessageService {
         }
 
         // Phase 3: CLI confirmed removal.  Now DELETE the DB row and broadcast SSE.
-        this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+        const deleted = this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+        if (!deleted) {
+            // A consumption ACK can win while the cancel RPC is outstanding.
+            // Never broadcast a cancellation over an already-invoked row.
+            const settled = this.store.messages.getMessageById(sessionId, resolvedId)
+            if (settled && settled.invokedAt === null) return { status: 'busy', localId }
+            this.forgetScheduledMatureNotified([localId])
+            return settled ? { status: 'invoked', message: settled } : { status: 'cancelled', localId: null }
+        }
         this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({
             type: 'message-cancelled',
@@ -1133,6 +1156,7 @@ export class MessageService {
                 localId: msg.localId,
                 content: msg.content,
                 createdAt: msg.createdAt,
+                receivedAt: msg.receivedAt,
                 invokedAt: msg.invokedAt,
                 scheduledAt: msg.scheduledAt,
                 ...(msg.deliveryState ? { deliveryState: msg.deliveryState } : {}),
@@ -1143,7 +1167,7 @@ export class MessageService {
     }
 
     /**
-     * Force-invoke all immediate-queued messages for a session at session end.
+     * Settle immediate queued messages at session end, retaining uncertain input for Retry.
      *
      * Called by sessionHandlers when the CLI sends 'session-end', so that
      * the floating bar is cleared without leaving queued rows pinned forever.
@@ -1170,7 +1194,8 @@ export class MessageService {
      */
     sweepImmediateQueuedOnSessionEnd(
         sessionId: string,
-        invokedAt: number
+        invokedAt: number,
+        holdUndelivered = false
     ): { localIds: string[]; invokedAt: number } | null {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
@@ -1182,7 +1207,20 @@ export class MessageService {
                 && !isSessionReceiptMessageLocalId(id)
             )
         if (localIds.length === 0) return null
-        this.store.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
+        if (holdUndelivered) {
+            this.store.messages.markMessagesIndeterminate(sessionId, localIds)
+            this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds })
+            return null
+        }
+        // `agentDelivered: false` because that is simply what happened: the
+        // sweep stamps `invoked_at` to unpin the floating bar on rows the
+        // runtime never received (#1717). The `sweptAt === invokedAt` check
+        // below already excludes them from answering a blocker, so this is
+        // defence in depth — but it puts the truth in the row rather than
+        // leaving it inferable from one guard.
+        this.store.messages.markMessagesInvoked(sessionId, localIds, invokedAt, { agentDelivered: false })
+        // Record that THIS invokedAt came from the sweep, not a runtime ACK.
+        this.store.messages.markMessagesSwept(sessionId, localIds, invokedAt)
         this.forgetScheduledMatureNotified(localIds)
         this.publisher.emit({ type: 'messages-consumed', sessionId, localIds, invokedAt })
         return { localIds, invokedAt }

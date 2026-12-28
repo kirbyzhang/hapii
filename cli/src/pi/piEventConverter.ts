@@ -1,3 +1,4 @@
+import { getOmpAsyncTerminalStatus } from '@hapi/protocol';
 import { logger } from '@/ui/logger';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { AgentMessage } from '@/agent/types';
@@ -73,6 +74,32 @@ export function splitPiToolResult(result: unknown): { text: string; images: unkn
     return { text: text.join('\n'), images };
 }
 
+const PI_CUSTOM_MESSAGE_MAX_CHARS = 20_000;
+
+/**
+ * Extension `pi.sendMessage({ customType, content, display })` arrives as a
+ * `message_end` with role "custom". Only `display: true` is chat-visible
+ * (false is LLM-only context). Text blocks are kept; images are not rendered.
+ * Returns null for anything else, so ordinary Pi traffic is untouched.
+ */
+export function convertPiCustomMessage(event: PiAgentEvent): { message: string; customType: string } | null {
+    if (event.type !== 'message_end' || !('message' in event)) return null;
+    const m = event.message as Record<string, unknown> | null | undefined;
+    if (!m || typeof m !== 'object' || m.role !== 'custom' || m.display !== true) return null;
+    const content = m.content;
+    const text = (typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+            ? content.flatMap((b) => b && typeof b === 'object' && (b as { type?: unknown }).type === 'text'
+                && typeof (b as { text?: unknown }).text === 'string' ? [(b as { text: string }).text] : []).join('\n')
+            : '').trim();
+    if (!text) return null;
+    return {
+        customType: typeof m.customType === 'string' ? m.customType : 'extension',
+        message: text.length > PI_CUSTOM_MESSAGE_MAX_CHARS ? `${text.slice(0, PI_CUSTOM_MESSAGE_MAX_CHARS)}\n…(truncated)` : text,
+    };
+}
+
 /** Converts validated Pi lifecycle events to HAPI chat messages. */
 export function convertPiEvent(event: PiAgentEvent, backend?: 'pi' | 'omp'): AgentMessage[] {
     // RPC v2 keeps native history available in full. Bound the separate
@@ -93,12 +120,15 @@ export function convertPiEvent(event: PiAgentEvent, backend?: 'pi' | 'omp'): Age
         case 'tool_execution_update': {
             const parsed = PiToolExecutionUpdateEventSchema.safeParse(event);
             if (!parsed.success) return [];
+            // OMP reports background job completion as a progress event, even
+            // after the tool already returned a job handle to the model.
+            const status = backend === 'omp' ? getOmpAsyncTerminalStatus(parsed.data.partialResult) : null;
             return [{
                 type: 'tool_call',
                 id: parsed.data.toolCallId,
                 name: parsed.data.toolName,
                 input: preview(parsed.data.args),
-                status: 'in_progress',
+                status: status ?? 'in_progress',
                 progress: preview(parsed.data.partialResult),
             }];
         }

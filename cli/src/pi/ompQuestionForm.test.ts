@@ -2,6 +2,57 @@ import { describe, expect, it } from 'vitest';
 import { parseOmpQuestionForm } from './ompQuestionForm';
 
 describe('parseOmpQuestionForm', () => {
+    it('keeps safe explanatory links as text without changing native approval values or defaults', () => {
+        const form = parseOmpQuestionForm(`<form>
+            <p>Review <a href="https://learn.microsoft.com/en-us/sysinternals/downloads/procdump">Microsoft ProcDump</a>.</p>
+            <fieldset><legend>Approved collector?</legend>
+                <label><input type="radio" name="approved_native_collector" value="yes">Approved</label>
+                <label><input type="radio" name="approved_native_collector" value="no" checked>Not approved</label>
+            </fieldset>
+        </form>`);
+        expect(form).not.toBeNull();
+        expect(form?.questions[0]).toMatchObject({
+            question: expect.stringContaining('Microsoft ProcDump (https://learn.microsoft.com/en-us/sysinternals/downloads/procdump)'),
+            options: [{ label: 'Approved' }, { label: 'Not approved' }], selected: ['Not approved'],
+        });
+        expect(JSON.stringify(form?.questions)).not.toContain('<a');
+        expect(form?.encodeAnswers({ q0: { answers: ['Not approved'] } }))
+            .toEqual({ approved_native_collector: 'no' });
+        expect(form?.encodeAnswers({ q0: { answers: ['Approved'] } }))
+            .toEqual({ approved_native_collector: 'yes' });
+    });
+
+    it('preserves links inside legends and labels, and does not repeat a URL label', () => {
+        const form = parseOmpQuestionForm(`<form>
+            <fieldset><legend>Review <a href="https://example.test/guide">guide</a></legend>
+                <label><input name="answer" type="radio" value="safe">Use <a href="https://example.test/docs?a=1&amp;b=2">documentation</a></label>
+                <label><input name="answer" type="radio" value="stop" checked>Stop</label>
+            </fieldset>
+            <p><a href="https://example.test/">https://example.test/</a></p>
+        </form>`);
+        const question = form?.questions[0];
+        expect(question?.question).toContain('guide (https://example.test/guide)');
+        expect(question?.question.match(/https:\/\/example\.test\/(?!guide)/g)).toHaveLength(1);
+        expect(question?.options[0]?.label).toBe('Use documentation (https://example.test/docs?a=1&b=2)');
+        expect(form?.encodeAnswers({ q0: { answers: [question!.options[0]!.label] } })).toEqual({ answer: 'safe' });
+    });
+
+    it('does not add custom Other answers when a native Other option is decorated with a link', () => {
+        const form = parseOmpQuestionForm(`<form><fieldset><legend>Choose</legend>
+            <label><input name="answer" type="radio" value="other"><a href="https://example.test/guide">None of the above</a></label>
+            <label><input name="answer" type="radio" value="stop" checked>Stop</label>
+        </fieldset></form>`);
+        expect(form?.questions[0]?.isOther).toBeUndefined();
+        expect(form?.encodeAnswers({ q0: { answers: ['None of the above', 'user_note: example custom answer'] } })).toBeNull();
+        expect(form?.encodeAnswers({ q0: { answers: ['None of the above (https://example.test/guide)'] } }))
+            .toEqual({ answer: 'other' });
+    });
+
+    it('recognizes URL labels after URL normalization without repeating their target', () => {
+        const form = parseOmpQuestionForm(`<form><p><a href="https://example.test">https://example.test</a></p><input name="answer"></form>`);
+        expect(form?.questions[0]?.question).toBe('https://example.test');
+    });
+
     it('projects native labels and preserves option values and hidden fields only for the native response', () => {
         const form = parseOmpQuestionForm(`
             <form>
@@ -127,6 +178,13 @@ describe('parseOmpQuestionForm', () => {
         '<input type="hidden" name="same"><input type="hidden" name="same"><input name="answer">',
         '<img src="https://example.test/image"><input name="answer">',
         '<fieldset disabled><input name="answer"></fieldset>',
+        '<a href="javascript:alert(1)">Unsafe</a><input name="answer">',
+        '<a href="data:text/html,test">Unsafe</a><input name="answer">',
+        '<a href="file:///etc/passwd">Local</a><input name="answer">',
+        '<a href="https://user:password@example.test/">Credentials</a><input name="answer">',
+        '<a href="//example.test/">Relative</a><input name="answer">',
+        '<a href="https://example.test/" onclick="alert(1)">Events</a><input name="answer">',
+        '<div href="https://example.test/"><input name="answer"></div>',
     ])('rejects unsupported or unsafe form markup (%s)', (body) => {
         expect(parseOmpQuestionForm(`<form>${body}</form>`)).toBeNull();
     });

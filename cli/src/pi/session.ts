@@ -2,8 +2,10 @@ import type { ApiClient, ApiSessionClient } from '@/lib';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import type { Metadata } from '@/api/types';
 import type { PiCommandSummary, PiThinkingLevel } from './types';
+import { withNativeSessionId } from '@hapi/protocol';
 import type { PiModelSummary } from '@hapi/protocol/apiTypes';
 import type { PiRpcResolver } from './loop';
+import { OmpGoals } from './ompGoal';
 import type { PiBackend } from '@/agent/agentLaunchCommand';
 
 /**
@@ -45,6 +47,7 @@ export class PiSession {
     // successful set_thinking_level).
     currentModel: string | null | undefined;
     currentThinkingLevel: PiThinkingLevel | null | undefined;
+    readonly ompGoals = new OmpGoals(message => this.sendAgentMessage(message));
     private ompFastMode?: Metadata['ompFastMode'];
     // Pi's set_model requires provider + modelId; learned from get_state
     currentProvider: string | null = null;
@@ -97,6 +100,8 @@ export class PiSession {
     // closes its prompt gate before waiting on this tail, which prevents a later
     // runtime mutation from slipping between its final source sync and fork.
     private runtimeMutationTail: Promise<void> = Promise.resolve();
+    private runtimeMutationCount = 0;
+    private startupModelHasSettled = false;
     // Buffered sends carry their localId so a cancel-queued-message that arrives
     // while a prompt is still held (before drain) can drop it instead of firing
     // a cancelled prompt on markReady (issue #1143 review — MAJOR).
@@ -134,7 +139,7 @@ export class PiSession {
         this.currentModel = undefined;
         this.initialModel = opts.model?.trim() || null;
         this.startupModelSettled = new Promise<void>((resolve) => {
-            this.resolveStartupModelSettled = resolve;
+            this.resolveStartupModelSettled = () => { this.startupModelHasSettled = true; resolve(); };
         });
         // No requested startup model → nothing to serialize; release waiters
         // immediately so the effort path keeps its current timing.
@@ -153,6 +158,10 @@ export class PiSession {
     /** True only after Pi itself has completed a successful get_state. */
     get isNativeReady(): boolean {
         return this.nativeReadyAnnounced;
+    }
+
+    get isStartupModelSettled(): boolean {
+        return this.startupModelHasSettled;
     }
 
     beginStartupModelSelection(): boolean {
@@ -227,6 +236,7 @@ export class PiSession {
      * the release callback; single RPC handlers should use runRuntimeMutation.
      */
     async acquireRuntimeMutation(): Promise<() => void> {
+        this.runtimeMutationCount++;
         const previous = this.runtimeMutationTail;
         let releaseCurrent!: () => void;
         this.runtimeMutationTail = new Promise<void>((resolve) => {
@@ -238,6 +248,7 @@ export class PiSession {
         return () => {
             if (released) return;
             released = true;
+            this.runtimeMutationCount--;
             releaseCurrent();
         };
     }
@@ -245,8 +256,11 @@ export class PiSession {
     /** Serialize one Pi runtime mutation behind any active history operation. */
     async runRuntimeMutation<T>(
         operation: () => Promise<T>,
-        options: { poisonOnError?: (error: unknown) => boolean } = {},
+        options: { poisonOnError?: (error: unknown) => boolean; wait?: boolean } = {},
     ): Promise<T> {
+        if (options.wait === false && this.runtimeMutationCount > 0) {
+            throw new Error('Oh My Pi configuration or history is changing. Try refreshing the model list again shortly.');
+        }
         const release = await this.acquireRuntimeMutation();
         let releaseLease = true;
         try {
@@ -313,10 +327,9 @@ export class PiSession {
         this.currentNativeSessionFile = identity.sessionFile;
         this.applyNativeRuntimeState(runtime);
         this.updateMetadata((metadata) => {
-            const nativeIdKey = this.backend === 'omp' ? 'ompSessionId' : 'piSessionId';
             const selectedModelKey = this.backend === 'omp' ? 'ompSelectedModel' : 'piSelectedModel';
-            const withIdentity = { ...metadata, [nativeIdKey]: identity.sessionId };
-            let next = metadataUpdater?.(withIdentity) ?? withIdentity;
+            const withId = withNativeSessionId(metadata, this.backend, identity.sessionId);
+            let next = metadataUpdater ? metadataUpdater(withId) : withId;
             // A get_state model/provider pair is the authoritative provider-
             // qualified selection for the newly active native branch. Preserve
             // existing metadata only when an older Pi omitted both fields.

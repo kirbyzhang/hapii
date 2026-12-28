@@ -14,6 +14,15 @@ React Mini App / PWA for monitoring and controlling hapi sessions.
 - Permission mode and model selection.
 - Machine list and remote session spawn.
 - File browser and git status/diff views.
+- Markdown `sandbox:/absolute/path` links within the workspace open the session
+  file page. For an external path such as `/mnt/data/report.pdf`, an online runner
+  checks the path against its configured browse roots and shows the machine,
+  resolved path, and file size before each download. Confirmation allows one
+  download of the selected file.
+  Absolute file links such as `/mnt/data/Collect-SMB-Performance.ps1` use the
+  same per-file confirmation without requiring a `sandbox:` prefix.
+  External downloads currently require a Linux runner; ordinary workspace files
+  keep their existing platform support.
 - PWA install prompt and offline banner.
 - Optional unread-session count on the Windows taskbar when installed as an Edge/Chrome PWA (toggleable in Display settings; off by default).
 
@@ -87,6 +96,14 @@ Save applies the title and lock together; Cancel discards both changes. Unlockin
 allows future agent title updates without immediately changing the current title.
 The Hub persists and enforces the lock across clients, restarts, and resume.
 
+### Agent title policy (hub Settings → General)
+
+Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
+`name_once` gives agents one naming shot via `change_title`; the hub auto-locks
+after that agent write (not provisional `promptTitle`). Spawn labels, board
+summaries, and manual renames do not burn the shot. Unlock remains the escape
+hatch for another agent naming.
+
 ### Chat interface (`src/components/SessionChat.tsx`)
 
 - Message thread with infinite scroll.
@@ -95,6 +112,11 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 - Composer send shortcut: Alt+S (independent of the Enter behavior setting).
 - A collapsible **Awaiting your reply** section above the composer collects all live non-blocking `request_user_input` questions, including those outside the loaded transcript. Answer there or dismiss individual questions without sending an answer or stopping the agent. Collapsing preserves drafts; blocking permissions retain their existing controls.
 - Permission mode and model selection for supported agents.
+  Active Oh My Pi sessions offer **Refresh model list** inside the model picker.
+  This refreshes the native session's model registry without sending a message
+  or changing the selected model or effort. Failed refreshes keep the last list
+  and show a retryable error. Sessions started with an older HAPI integration
+  need a one-time reopen to load this capability.
   Cursor Auto uses CLI Auto for new/resumed sessions configured with Auto. Switching a live session to Auto when ACP does not advertise a literal Auto option relaunches the Cursor ACP process in place under `--model auto` while preserving the hub session id.
 - Session abort and handoff controls.
 - Codex **Continue planning** hides the current proposal's action menu locally
@@ -114,6 +136,7 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 
 - Git status view (staged/unstaged files).
 - File search with ripgrep.
+- In the Directories tab, right-click or long-press a file or folder to copy its path or add it to the chat composer. The workspace root uses `.` as its relative path. Absolute paths are available when the session has a working directory.
 - Navigate to file viewer.
 
 ### File viewer (`src/routes/sessions/file.tsx`)

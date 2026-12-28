@@ -1,4 +1,6 @@
 import type { AgentEvent } from '@/chat/types'
+import { formatLocalDateTime } from '@/lib/date-time-format'
+import type { Locale } from '@/lib/locale-options'
 
 function normalizeTimestamp(value: number): Date {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
@@ -21,9 +23,9 @@ export function formatResetTime(value: number): string {
         && date.getDate() === now.getDate()
 
     if (isToday) {
-        return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+        return formatLocalDateTime(date, { hour: 'numeric', minute: '2-digit' })
     }
-    return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    return formatLocalDateTime(date, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
 export function formatMessageTimestamp(date: Date, now: Date = new Date()): string {
@@ -32,26 +34,26 @@ export function formatMessageTimestamp(date: Date, now: Date = new Date()): stri
         && date.getDate() === now.getDate()
 
     if (sameDay) {
-        return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        return formatLocalDateTime(date, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     }
 
     const sameYear = date.getFullYear() === now.getFullYear()
     if (sameYear) {
-        return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        return formatLocalDateTime(date, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     }
 
-    return date.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    return formatLocalDateTime(date, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 }
 
 export function formatOutlineTimestamp(
     date: Date,
-    locale: 'en' | 'zh-CN' | 'ru' | 'ja',
+    locale: Locale,
     now: Date = new Date()
 ): string {
     const sameDay = date.getFullYear() === now.getFullYear()
         && date.getMonth() === now.getMonth()
         && date.getDate() === now.getDate()
-    const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    const time = formatLocalDateTime(date, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, locale)
 
     if (sameDay) {
         return time
@@ -72,7 +74,7 @@ export function formatOutlineTimestamp(
         return `${dateLabel} ${time}`
     }
 
-    if (locale === 'ru') {
+    if (locale === 'ru' || locale === 'uk') {
         const dateLabel = sameYear ? `${day}.${month}` : `${day}.${month}.${year}`
         return `${dateLabel} ${time}`
     }
@@ -82,7 +84,7 @@ export function formatOutlineTimestamp(
 }
 
 export function formatMessageTimestampTitle(date: Date): string {
-    return date.toLocaleString(undefined, {
+    return formatLocalDateTime(date, {
         year: 'numeric',
         month: 'short',
         day: 'numeric',

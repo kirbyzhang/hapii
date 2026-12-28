@@ -45,6 +45,39 @@ function tick(engine: SyncEngine): void {
 }
 
 describe('sync engine derived tool work sweep', () => {
+    it('clears the OMP spinner for legacy terminal progress without rewriting history or stopping other work', () => {
+        const store = new Store(':memory:')
+        const { engine, events } = createEngine(store)
+        try {
+            const session = engine.getOrCreateSession('omp-late-progress', { path: '/tmp/project', host: 'localhost', flavor: 'omp' }, null, 'default')
+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: false })
+            const progress = (state: string) => ({
+                role: 'agent', content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: {
+                    type: 'tool-call', callId: 'bash-1', name: 'bash', input: {}, status: 'in_progress',
+                    progress: { details: { async: { state, jobId: 'job-1', type: 'bash' } } }
+                } }
+            })
+            store.messages.addMessage(session.id, acpToolCall('bash-1'))
+            store.messages.addMessage(session.id, acpToolCallResult('bash-1'))
+            store.messages.addMessage(session.id, progress('running'))
+            tick(engine)
+            expect(engine.getSession(session.id)?.derivedToolWork).toBe(true)
+            store.messages.addMessage(session.id, progress('failed'))
+            const before = store.messages.getMessages(session.id, 20)
+            tick(engine)
+            expect(engine.getSession(session.id)?.derivedToolWork).toBe(false)
+            expect(engine.getSession(session.id)?.thinking).toBe(false)
+            expect(derivedWorkPatches(events, session.id)).toEqual([true, false])
+            expect(store.messages.getMessages(session.id, 20)).toEqual(before)
+            store.messages.addMessage(session.id, acpToolCall('other-live'))
+            tick(engine)
+            expect(engine.getSession(session.id)?.derivedToolWork).toBe(true)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+
     it('derives open tool work for a connected non-thinking session and clears it when the call settles', () => {
         const store = new Store(':memory:')
         const { engine, events } = createEngine(store)

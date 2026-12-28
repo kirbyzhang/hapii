@@ -1,4 +1,4 @@
-import { mergeSessionSnapshot } from '@/lib/sessionSnapshot'
+import { mergeSessionDetailSnapshot } from '@/lib/sessionPatch'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
@@ -39,10 +39,9 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
             }
             const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId))
             const current = queryClient.getQueryData<{ session: Session }>(queryKeys.session(sessionId))?.session
-            return { ...response, session: { ...mergeSessionSnapshot(current, response.session),
-                ...(current && current.metadataVersion > response.session.metadataVersion
-                    ? { metadata: current.metadata, metadataVersion: current.metadataVersion } : {})
-            } }
+            // A redirected GET carries the survivor's id under the deleted session's key.
+            if (!current || current.id !== response.session.id) return response
+            return { ...response, session: mergeSessionDetailSnapshot(current, response.session) }
         },
         enabled: Boolean(api && sessionId),
         staleTime: SESSION_DETAIL_STALE_TIME_MS,

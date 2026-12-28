@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { QueryClient } from '@tanstack/react-query'
+import { createQueryClient } from '@/lib/query-client'
 import { queryKeys } from '@/lib/query-keys'
 import {
     mergeSessionDetailIfActiveUnchanged,
@@ -29,10 +29,19 @@ describe('mergeSessionDetailIfActiveUnchanged', () => {
 })
 
 describe('refreshSessionDetailPreservingActive', () => {
+    it('does not undo later input when a background refresh agrees on presence', async () => {
+        const client = createQueryClient()
+        const key = queryKeys.session('same')
+        const session = { id: 'same', active: true, lastUserMessageAt: 500 }
+        client.setQueryData(key, { session })
+        const pending = refreshSessionDetailPreservingActive(client, session.id, async () => ({ session }))
+        client.setQueryData(key, { session: { ...session, lastUserMessageAt: 2_000 } })
+        await pending
+        expect(client.getQueryData(key)).toMatchObject({ session: { lastUserMessageAt: 2_000 } })
+    })
+
     it('does not resurrect active after the cache went inactive mid-flight', async () => {
-        const queryClient = new QueryClient({
-            defaultOptions: { queries: { retry: false } },
-        })
+        const queryClient = createQueryClient()
         const resolvedSessionId = 'session-reopened'
         queryClient.setQueryData(queryKeys.session(resolvedSessionId), {
             session: { id: resolvedSessionId, active: true, title: 'seeded' },

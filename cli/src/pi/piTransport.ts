@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { JsonLineParser } from '@/utils/jsonLineParser';
 import { OmpRpcFrameDecoder } from './ompRpcFrames';
@@ -53,6 +54,14 @@ export class PiTransport extends JsonLineParser {
     private readonly ompFrames?: OmpRpcFrameDecoder;
     private ompChunkingEnabled = false;
     private ompProtocolFailed = false;
+    private modelRefreshReady = false;
+    private modelRefresh?: {
+        id: string;
+        promise: Promise<void>;
+        resolve: () => void;
+        reject: (error: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+    };
 
     constructor(options: PiTransportOptions) {
         super();
@@ -71,11 +80,29 @@ export class PiTransport extends JsonLineParser {
 
         this.process = spawn(this.options.command, this.options.args, {
             cwd: this.options.cwd,
-            stdio: ['pipe', 'pipe', 'pipe'],
+            stdio: this.options.dialect === 'omp' ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'],
+            serialization: 'json',
             env: this.options.env
         }) as ChildProcessWithoutNullStreams;
 
         this.process.stdout.setEncoding('utf8');
+        if (this.options.dialect === 'omp') {
+            this.process.on('message', (message: unknown) => {
+                if (!message || typeof message !== 'object') return;
+                const frame = message as Record<string, unknown>;
+                if (frame.type === 'hapi:omp:model-refresh-ready') {
+                    this.modelRefreshReady = true;
+                } else if (frame.type === 'hapi:omp:model-refresh-result' && frame.id === this.modelRefresh?.id) {
+                    this.finishModelRefresh(frame.success === true ? undefined : new Error(
+                        typeof frame.error === 'string' ? frame.error : 'Oh My Pi model refresh failed',
+                    ));
+                }
+            });
+            this.process.on('disconnect', () => {
+                this.modelRefreshReady = false;
+                this.finishModelRefresh(new Error('Oh My Pi model refresh channel disconnected'));
+            });
+        }
         this.process.stdout.on('data', (chunk: string) => this.feed(chunk));
         this.process.stdout.on('end', () => {
             // stdout can end before ChildProcess emits `close`. Do not publish a
@@ -92,6 +119,7 @@ export class PiTransport extends JsonLineParser {
         this.process.on('close', (code, signal) => {
             logger.debug(`[pi] Process exited (code=${code}, signal=${signal})`);
             this.exited = true;
+            this.finishModelRefresh(new Error('Oh My Pi exited during model refresh'));
             this.ompFrames?.reset();
             if (this.closeReported) return;
             this.closeReported = true;
@@ -99,6 +127,7 @@ export class PiTransport extends JsonLineParser {
         });
 
         this.process.on('error', (err) => {
+            this.finishModelRefresh(new Error('Oh My Pi model refresh channel failed'));
             const nodeErr = err as NodeJS.ErrnoException;
             const agent = this.options.dialect === 'omp' ? 'Oh My Pi (omp)' : 'Pi';
             if (nodeErr.code === 'ENOENT') {
@@ -125,6 +154,38 @@ export class PiTransport extends JsonLineParser {
             ? { ...message, type: 'get_available_commands' }
             : message;
         this.write(command);
+    }
+
+    /** A private control channel keeps model discovery out of the chat/prompt
+     * protocol. Never fall back to a prompt when an extension is unavailable. */
+    refreshOmpModels(): Promise<void> {
+        if (this.modelRefresh) return this.modelRefresh.promise;
+        if (!this.process?.connected || !this.modelRefreshReady || this.killed || this.exited) {
+            return Promise.reject(new Error('Oh My Pi model refresh is unavailable. Reopen this session to load the updated integration.'));
+        }
+        const id = randomUUID();
+        let resolve!: () => void;
+        let reject!: (error: Error) => void;
+        const promise = new Promise<void>((success, failure) => { resolve = success; reject = failure; });
+        const timer = setTimeout(() => this.finishModelRefresh(new Error('Oh My Pi model refresh timed out')), 18_000);
+        this.modelRefresh = { id, promise, resolve, reject, timer };
+        try {
+            this.process.send({ type: 'hapi:omp:refresh-models', id }, (error: Error | null) => {
+                if (error && this.modelRefresh?.id === id) this.finishModelRefresh(error);
+            });
+        } catch (error) {
+            this.finishModelRefresh(error instanceof Error ? error : new Error('Failed to request Oh My Pi model refresh'));
+        }
+        return promise;
+    }
+
+    private finishModelRefresh(error?: Error): void {
+        const pending = this.modelRefresh;
+        if (!pending) return;
+        this.modelRefresh = undefined;
+        clearTimeout(pending.timer);
+        if (error) pending.reject(error);
+        else pending.resolve();
     }
 
     private write(command: object): void {
@@ -160,6 +221,7 @@ export class PiTransport extends JsonLineParser {
     kill(): void {
         if (!this.process || this.killed) return;
         this.killed = true;
+        this.finishModelRefresh(new Error('Oh My Pi stopped during model refresh'));
         this.process.kill('SIGTERM');
     }
 

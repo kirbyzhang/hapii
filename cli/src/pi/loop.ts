@@ -1,8 +1,9 @@
+import { withNativeSessionId } from '@hapi/protocol';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle';
 import { PiTransport } from './piTransport';
-import { convertPiEvent, convertPiTurnUsage } from './piEventConverter';
+import { convertPiCustomMessage, convertPiEvent, convertPiTurnUsage } from './piEventConverter';
 import { PiMessageAccumulator } from './piMessageAccumulator';
 import { PiExtensionUiHandler } from './extensionUiHandler';
 import { parsePiModels, parsePiCommands, parsePiContextUsage, PiAgentEndEventSchema, PiAgentSettledEventSchema, PiExtensionUiRequestSchema, PiLifecycleEventSchema, PiResponseEventSchema, PiSessionInfoChangedEventSchema, PiStateDataSchema, PiSetModelDataSchema } from './schemas';
@@ -39,7 +40,7 @@ export class PiRpcResolver {
         timer: ReturnType<typeof setTimeout>;
     }>();
 
-    sendAndWait(transport: PiTransport, command: Record<string, unknown>, timeoutMs = 10_000): Promise<unknown> {
+    sendAndWait(transport: PiTransport, command: Record<string, unknown>, timeoutMs = 10_000, options?: { readOnlyModelCatalog?: boolean }): Promise<unknown> {
         if (this.terminalError) return Promise.reject(this.terminalError);
         const id = ++this.idCounter;
         return new Promise((resolve, reject) => {
@@ -54,7 +55,7 @@ export class PiRpcResolver {
                 reject: (error) => { clearTimeout(timer); this.pending.delete(id); reject(error); },
             });
 
-            transport.send({ ...command, id: String(id) } as unknown as PiRpcCommand);
+            transport.send({ ...command, id: options?.readOnlyModelCatalog ? `${MODEL_REFRESH_RPC_PREFIX}${id}` : String(id) } as unknown as PiRpcCommand);
         });
     }
 
@@ -73,7 +74,7 @@ export class PiRpcResolver {
         const response = parsed.data;
         const rawId = response.id;
         if (rawId !== undefined) {
-            const numericId = Number(rawId);
+            const numericId = Number(typeof rawId === 'string' && rawId.startsWith(MODEL_REFRESH_RPC_PREFIX) ? rawId.slice(MODEL_REFRESH_RPC_PREFIX.length) : rawId);
             if (!Number.isNaN(numericId)) {
                 const resolver = this.pending.get(numericId);
                 if (resolver) {
@@ -88,9 +89,11 @@ export class PiRpcResolver {
     }
 }
 
-export function sendPiRpcAndWait(session: PiSession, transport: PiTransport, command: Record<string, unknown>, timeoutMs = 10_000): Promise<unknown> {
+const MODEL_REFRESH_RPC_PREFIX = 'hapi:omp:model-refresh:';
+
+export function sendPiRpcAndWait(session: PiSession, transport: PiTransport, command: Record<string, unknown>, timeoutMs = 10_000, options?: { readOnlyModelCatalog?: boolean }): Promise<unknown> {
     if (!session.rpcResolver) throw new Error('Pi RPC resolver not initialized');
-    return session.rpcResolver.sendAndWait(transport, command, timeoutMs);
+    return session.rpcResolver.sendAndWait(transport, command, timeoutMs, options);
 }
 
 function resolvePendingRpc(resolver: PiRpcResolver, response: PiResponseEvent): void {
@@ -146,7 +149,11 @@ function applyGetState(
     }
 
     if (data.sessionId) {
-        session.updateMetadata((meta) => ({ ...meta, [session.backend === 'omp' ? 'ompSessionId' : 'piSessionId']: data.sessionId }));
+        const nativeSessionId = data.sessionId;
+        if (session.backend === 'omp' && 'goal' in data) {
+            session.ompGoals.sync(nativeSessionId, data.goal, applyStreamingState && data.isSettled === false && data.isStreaming === false);
+        }
+        session.updateMetadata((meta) => withNativeSessionId(meta, session.backend, nativeSessionId));
         logger.debug(`[pi] Session ID persisted to metadata: ${data.sessionId}`);
     }
 
@@ -168,7 +175,7 @@ function applyGetState(
     if (data.isStreaming !== undefined && applyStreamingState) {
         // get_state is Pi's authoritative current-session snapshot. Synchronize
         // only its explicit boolean, never infer state from unknown event types.
-        session.updateThinkingState(data.isStreaming);
+        session.updateThinkingState(data.isStreaming || session.ompGoals?.awaitingStart === true);
     }
 
 }
@@ -187,6 +194,13 @@ function handleResponse(
     const { command, success } = response;
     const resolver = session.rpcResolver!;
 
+    // The explicit refresh owns its catalog commit and error display. Even a
+    // late response after its timeout must not mutate startup/cache/chat state.
+    if (command === 'get_available_models' && response.id?.startsWith(MODEL_REFRESH_RPC_PREFIX)) {
+        resolvePendingRpc(resolver, response);
+        return {};
+    }
+
     if (!success) {
         const error = response.error ?? 'Unknown Pi error';
         logger.debug(`[pi] RPC error for ${command}: ${error}`);
@@ -196,7 +210,7 @@ function handleResponse(
         // error event to the user on every completed turn. compact/set_model
         // are owned by the awaited slash-command/config handlers, which report
         // their own formatted failure message.
-        if (!['get_session_stats', 'steer', 'compact', 'set_model', 'set_fast_mode'].includes(command)) {
+        if (!['get_session_stats', 'steer', 'compact', 'set_model', 'set_fast_mode', 'goal'].includes(command)) {
             session.sendSessionEvent({ type: 'message', message: error });
         }
         if (command === 'prompt' && pendingLocalIds.length > 0) {
@@ -572,6 +586,7 @@ export function wireTransportEvents(
         compactionRetryTimer = null;
     };
     const beginPromptLifecycle = (promptId: string): void => {
+        if (session.ompGoals) session.ompGoals.awaitingStart = false;
         lifecycleGeneration += 1;
         activePromptId = promptId;
         promptLifecycleAborted = false;
@@ -587,6 +602,7 @@ export function wireTransportEvents(
         clearPromptLifecycleFallback();
     };
     const abortPromptLifecycle = (): void => {
+        if (session.ompGoals) session.ompGoals.awaitingStart = false;
         lifecycleGeneration += 1;
         activePromptId = null;
         promptLifecycleAborted = true;
@@ -785,6 +801,11 @@ export function wireTransportEvents(
             return;
         }
 
+        if (session.backend === 'omp' && event.type === 'goal_updated') {
+            if (!session.isHistoryTransactionActive) session.ompGoals.observe(event);
+            return;
+        }
+
         if (session.backend === 'omp' && event.type === 'config_update') {
             transport.send({ type: 'get_state' });
             return;
@@ -831,6 +852,7 @@ export function wireTransportEvents(
         }
 
         if (event.type === 'agent_start' || event.type === 'turn_start') {
+            if (session.ompGoals) session.ompGoals.awaitingStart = false;
             if (deliveredSettlement) {
                 // Pi can start an agent lifecycle on its own — subagent
                 // completion wake-ups, scheduled work — with no HAPI prompt in
@@ -887,6 +909,9 @@ export function wireTransportEvents(
         lifecycleTimeline.emit(event, session);
         sendMessages(assistantMessageAccumulator.handleEvent(event));
 
+        const customMessage = convertPiCustomMessage(event);
+        if (customMessage) session.sendSessionEvent({ type: 'message', ...customMessage });
+
         if (event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') {
             const messages = convertPiEvent(event, session.backend);
             for (const message of messages) {
@@ -928,6 +953,12 @@ export function wireTransportEvents(
             agentEndObserved = true;
             scheduleLegacySettleFallback();
         } else if (event.type === 'agent_settled') {
+            if (session.ompGoals?.awaitingStart) {
+                session.ompGoals.awaitingStart = false;
+                session.updateThinkingState(false);
+                options.onAgentSettled?.();
+                return;
+            }
             // A command-only generation has no Pi agent lifecycle; a delayed
             // settled event from an earlier prompt must not settle this one.
             if (agentLifecycleSeen && PiAgentSettledEventSchema.safeParse(event).success) {

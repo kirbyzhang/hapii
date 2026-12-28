@@ -16,6 +16,7 @@ import { defaultComponents, classifyScheme, denyOnlyTransform, UriConfirmProvide
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { ApiClient } from '@/api/client'
+import { AppContextProvider } from '@/lib/app-context'
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', async () => {
@@ -44,7 +45,7 @@ function renderA(props: React.ComponentPropsWithoutRef<'a'>, chat?: HappyChatCon
         </I18nProvider>
     )
     return render(
-        chat ? <HappyChatProvider value={chat}>{tree}</HappyChatProvider> : tree
+        chat ? <AppContextProvider value={{ api: chat.api, token: 'test', baseUrl: 'https://hapi.example' }}><HappyChatProvider value={chat}>{tree}</HappyChatProvider></AppContextProvider> : tree
     )
 }
 
@@ -328,13 +329,14 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
         expect(document.querySelector('.aui-md-a-inert')).toBeNull()
     })
 
-    it('keeps outside-workspace absolute file href inert even with chat present', () => {
+    it('routes outside-workspace absolute file hrefs to per-file confirmation', () => {
         renderA(
             { href: '/etc/passwd.sh', children: 'etc' },
             chatContext()
         )
         expect(document.querySelector('a')).toBeNull()
-        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('etc')
+        expect(screen.getByRole('button', { name: 'etc' })).toHaveAttribute('aria-haspopup', 'dialog')
+        expect(screen.queryByRole('dialog')).toBeNull()
     })
 
     it('keeps outside-workspace Windows absolute href inert despite drive colon looking like a scheme', () => {

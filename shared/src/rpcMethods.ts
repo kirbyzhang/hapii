@@ -18,10 +18,13 @@ export const RPC_METHODS = {
     AgentAvailability: 'agent-availability',
     AgentQuotas: 'agent-quotas',
     CursorChatStoreStatus: 'cursor-chat-store-status',
+    ClaudeTranscriptStatus: 'claude-transcript-status',
     GitStatus: 'git-status',
     GitDiffNumstat: 'git-diff-numstat',
     GitDiffFile: 'git-diff-file',
     ReadFile: 'readFile',
+    PrepareExternalFile: 'prepare-external-file',
+    DecideExternalFile: 'decide-external-file',
     ReadGeneratedImage: 'readGeneratedImage',
     WriteFile: 'writeFile',
     ListDirectory: 'listDirectory',
@@ -54,6 +57,7 @@ export const RPC_METHODS = {
     ArchiveCodexSession: 'archiveCodexSession',
     ListCursorModels: 'listCursorModels',
     ListPiModels: 'listPiModels',
+    RefreshOmpModels: 'refreshOmpModels',
     ListPiSessions: 'listPiSessions',
     ListOpencodeModels: 'listOpencodeModels',
     ListOpencodeModelVariants: 'listOpencodeModelVariants',
@@ -104,5 +108,8 @@ export function getSessionStopPreparationMethod(machineId: string, pid: number):
  * denyPermission.
  */
 export const PERMISSION_REQUEST_NOT_FOUND_MESSAGE = 'Permission request not found or already resolved' as const
+
+export const CODEX_ASYNC_QUESTION_REQUEST_PREFIX = 'codex-async-question:'
+export const CODEX_QUESTION_REISSUED = 'codex_question_reissued'
 
 export type RpcMethod = typeof RPC_METHODS[keyof typeof RPC_METHODS]

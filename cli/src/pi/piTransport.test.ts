@@ -29,6 +29,8 @@ function createMockProcess(): ChildProcessWithoutNullStreams & EventEmitter {
     emitter.stdout = stdout;
     emitter.stderr = stderr;
     emitter.kill = vi.fn().mockReturnValue(true);
+    Object.defineProperty(emitter, 'connected', { configurable: true, value: true });
+    emitter.send = vi.fn().mockReturnValue(true);
     // pid is read-only in ChildProcess, use type assertion for mock
     (emitter as any).pid = 12345;
 
@@ -79,6 +81,60 @@ describe('PiTransport', () => {
 
             transport.start();
             expect(mockSpawn).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('OMP model refresh control channel', () => {
+        function readyTransport() {
+            const transport = new PiTransport({ command: 'omp', args: ['--mode', 'rpc'], cwd: '/work', dialect: 'omp' });
+            transport.start();
+            mockProcess.emit('message', { type: 'hapi:omp:model-refresh-ready' });
+            return transport;
+        }
+
+        it('shares one private request and accepts only its matching completion', async () => {
+            const transport = readyTransport();
+            const initialWrites = vi.mocked(mockProcess.stdin.write).mock.calls.length;
+            const first = transport.refreshOmpModels();
+            expect(transport.refreshOmpModels()).toBe(first);
+            expect(mockProcess.send).toHaveBeenCalledTimes(1);
+            const frame = vi.mocked(mockProcess.send).mock.calls[0][0] as unknown as { id: string; type: string };
+            expect(frame.type).toBe('hapi:omp:refresh-models');
+            mockProcess.emit('message', { type: 'hapi:omp:model-refresh-result', id: 'wrong', success: true });
+            mockProcess.emit('message', { type: 'hapi:omp:model-refresh-result', id: frame.id, success: true });
+            await first;
+            expect(vi.mocked(mockProcess.stdin.write).mock.calls.length).toBe(initialWrites);
+        });
+
+        it('rejects unsupported extensions without sending a chat prompt', async () => {
+            const transport = new PiTransport({ command: 'omp', args: [], cwd: '/work', dialect: 'omp' });
+            transport.start();
+            await expect(transport.refreshOmpModels()).rejects.toThrow('Reopen this session');
+            expect(mockProcess.send).not.toHaveBeenCalled();
+            expect(mockProcess.stdin.write).toHaveBeenCalledTimes(1); // protocol negotiation only
+        });
+
+        it('retains the running process after timeout and allows another refresh', async () => {
+            vi.useFakeTimers();
+            try {
+                const transport = readyTransport();
+                const pending = expect(transport.refreshOmpModels()).rejects.toThrow('timed out');
+                await vi.advanceTimersByTimeAsync(18_000);
+                await pending;
+                expect(mockProcess.kill).not.toHaveBeenCalled();
+                const retry = transport.refreshOmpModels();
+                const frame = vi.mocked(mockProcess.send).mock.calls[1][0] as unknown as { id: string };
+                mockProcess.emit('message', { type: 'hapi:omp:model-refresh-result', id: frame.id, success: true });
+                await retry;
+            } finally { vi.useRealTimers(); }
+        });
+
+        it('rejects pending refresh when the process disconnects', async () => {
+            const transport = readyTransport();
+            const pending = expect(transport.refreshOmpModels()).rejects.toThrow('disconnected');
+            mockProcess.emit('disconnect');
+            await pending;
+            expect(mockProcess.kill).not.toHaveBeenCalled();
         });
     });
 

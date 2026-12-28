@@ -13,6 +13,7 @@ const harness = vi.hoisted(() => ({
     endTurn: null as (() => void) | null,
     signal: null as AbortSignal | null,
     denyPendingForSteer: vi.fn(),
+    noteSteer: vi.fn(),
     pendingDecision: false
 }))
 
@@ -64,6 +65,7 @@ vi.mock('./utils/sdkToLogConverter', () => ({
         convertSidechainUserMessage(): null { return null }
         updateSelectedModel(): void {}
         generateInterruptedToolResult(): null { return null }
+        noteSteer = harness.noteSteer
     }
 }))
 
@@ -155,6 +157,7 @@ describe('claudeRemoteLauncher steer', () => {
         harness.endTurn = null
         harness.signal = null
         harness.denyPendingForSteer.mockClear()
+        harness.noteSteer.mockClear()
         harness.pendingDecision = false
     })
 
@@ -173,8 +176,11 @@ describe('claudeRemoteLauncher steer', () => {
             expect(client.getMetadata().conversationHistoryPoints).toBeUndefined()
             expect(onNativeInputSubmitted).not.toHaveBeenCalled()
 
+            expect(harness.noteSteer).not.toHaveBeenCalled()
+
             harness.deliveries[0]!(true)
             await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true }))
+            expect(harness.noteSteer).toHaveBeenCalledExactlyOnceWith('steer-1')
             expect(queue.cancelByLocalId('steer-1')).toBe('consumed')
             expect(client.getMetadata().conversationHistoryPoints).toEqual({ 'steer-1': true })
             expect(client.getMetadata().conversationHistoryEntryIds).toEqual({ 'steer-1': harness.steerUuids[0] })
@@ -202,6 +208,24 @@ describe('claudeRemoteLauncher steer', () => {
             expect(harness.steered).toEqual([])
             expect(harness.denyPendingForSteer).not.toHaveBeenCalled()
             expect(queue.pendingLocalIds()).toEqual(['other-mode', 'command'])
+        } finally {
+            await stop()
+        }
+    })
+
+    it('keeps a non-isolated Claude command queued before checking its mode', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Follow up', DEFAULT_MODE, 'before')
+            queue.push('/compact', { permissionMode: 'plan' }, 'command')
+            queue.push('Check the result', DEFAULT_MODE, 'after')
+
+            await expect(steer('command')).resolves.toEqual({
+                steered: false,
+                error: 'Control commands cannot be steered'
+            })
+            expect(queue.pendingLocalIds()).toEqual(['before', 'command', 'after'])
+            expect(client.setSteerDeliveryState).not.toHaveBeenCalled()
         } finally {
             await stop()
         }

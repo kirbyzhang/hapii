@@ -1,4 +1,5 @@
 import '@assistant-ui/react-markdown/styles/dot.css'
+import { decodeSandboxFileHref, isSandboxFileHref } from '@/lib/sandbox-file-links'
 
 import type { ComponentPropsWithoutRef, ComponentType, MouseEvent, ReactNode } from 'react'
 import { Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
@@ -29,7 +30,7 @@ import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
-import { classifyNoSchemeHref, resolveMarkdownRelativePath } from '@/lib/markdown-href-policy'
+import { classifyNoSchemeHref, isWithinWorkspace, resolveMarkdownRelativePath } from '@/lib/markdown-href-policy'
 import { useQuery } from '@tanstack/react-query'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
@@ -38,6 +39,7 @@ import { resolveImageMimeType } from '@/lib/file-markdown-preview'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
+import { ExternalFileDownloadLink } from '@/components/ExternalFileDownloadLink'
 import { DEFAULT_OPEN_EXTERNAL_LINKS_IN_NEW_TAB, useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 import { ChatMarkdownImage } from '@/components/assistant-ui/markdown-image'
 import {
@@ -689,6 +691,31 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     const fileBase = useContext(MarkdownFileBaseContext)
     const rel = props.target === '_blank' ? (props.rel ?? 'noreferrer') : props.rel
 
+    if (typeof props.href === 'string' && isSandboxFileHref(props.href)) {
+        const sandboxPath = decodeSandboxFileHref(props.href)
+        const sessionId = fileBase?.sessionId ?? chat?.sessionId
+        const workspacePath = fileBase ? fileBase.workspacePath : chat?.metadata?.path
+        if (!sandboxPath || !sessionId || !workspacePath) {
+            return <InertMarkdownHref href={props.href} className={props.className}>{props.children}</InertMarkdownHref>
+        }
+        const withinWorkspace = isWithinWorkspace(sandboxPath, workspacePath)
+        const renderLink = (children: ReactNode, key?: string) => withinWorkspace ? (
+            <FilePathAnchor key={key} {...props} filePath={sandboxPath} sessionId={sessionId} fileSearch={fileBase?.fileSearch}>
+                {children}
+            </FilePathAnchor>
+        ) : (
+            <ExternalFileDownloadLink
+                key={JSON.stringify([sessionId, sandboxPath, key])}
+                sessionId={sessionId}
+                path={sandboxPath}
+                className={props.className}
+            >
+                {children}
+            </ExternalFileDownloadLink>
+        )
+        return renderSplitInteractiveImageLink(props.children, fileBase, renderLink) ?? renderLink(props.children)
+    }
+
     if (filePath) {
         if (!chat) {
             return <>{props.children}</>
@@ -782,8 +809,25 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
 
     if (windowsPathFromHref || (href && !hasScheme(href))) {
         const decision = classifyNoSchemeHref(windowsPathFromHref ?? href!, {
-            workspacePath: chat?.metadata?.path ?? null,
+            workspacePath: fileBase ? fileBase.workspacePath : chat?.metadata?.path ?? null,
         })
+        if (decision.action === 'external-file') {
+            const sessionId = fileBase?.sessionId ?? chat?.sessionId
+            if (!sessionId) {
+                return <InertMarkdownHref href={href ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
+            }
+            const renderLink = (children: ReactNode, key?: string) => (
+                <ExternalFileDownloadLink
+                    key={JSON.stringify([sessionId, decision.path, key])}
+                    sessionId={sessionId}
+                    path={decision.path}
+                    className={props.className}
+                >
+                    {children}
+                </ExternalFileDownloadLink>
+            )
+            return renderSplitInteractiveImageLink(props.children, fileBase, renderLink) ?? renderLink(props.children)
+        }
         if (decision.action === 'file') {
             if (!chat) {
                 return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
@@ -1063,11 +1107,15 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
     img: Image,
 } as const) as unknown as DefaultComponentsMap
 
-export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+// Every reveal step parses the whole part again, so the typewriter must not
+// commit on every animation frame.
+export const STREAMING_SMOOTH = { minCommitMs: 100 } satisfies MarkdownTextPrimitiveProps['smooth']
+
+export function MarkdownText({ smooth = false }: { smooth?: boolean } = {}) {
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
-                smooth={smooth}
+                smooth={smooth && STREAMING_SMOOTH}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                 components={defaultComponents}

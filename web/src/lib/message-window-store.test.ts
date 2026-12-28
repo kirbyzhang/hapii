@@ -2756,6 +2756,85 @@ describe('optimistic and queued-message operations', () => {
 })
 
 describe('V2 persistence boundary', () => {
+    it('only writes message and cursor changes, including while view and loading state change', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('persist-message-and-cursor-changes')
+            const key = `hapi:message-window:v2:${id}`
+            const write = vi.spyOn(Storage.prototype, 'setItem')
+            const writes = () => write.mock.calls.filter(([writtenKey]) => writtenKey === key)
+            const first = makeAgentMessage({ id: 'first', seq: 10, at: 10_000 })
+            const second = makeUserMessage({
+                id: 'second', seq: 11, localId: 'second-local', createdAt: 11_000, invokedAt: 11_000,
+            })
+            const olderPage = deferred<MessagesResponse>()
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([first], {
+                    hasMore: true, nextBeforeAt: 10_000, nextBeforeSeq: 10,
+                }))
+                .mockImplementationOnce(() => olderPage.promise)
+            const api = createApi(getMessages)
+
+            await syncTailMessages(api, id)
+            ingestIncomingMessages(id, [second])
+            setMessageViewMode(id, 'history')
+            vi.advanceTimersByTime(250)
+            expect(writes()).toHaveLength(1)
+            expect(JSON.parse(sessionStorage.getItem(key)!).messages).toMatchObject([{ id: first.id }, { id: second.id }])
+
+            const messages = getMessageWindowState(id).messages
+            setMessageViewMode(id, 'tail')
+            expect(getMessageWindowState(id).messages).toBe(messages)
+            const loading = fetchOlderMessages(api, id)
+            expect(getMessageWindowState(id).isLoadingMore).toBe(true)
+            vi.advanceTimersByTime(250)
+            expect(writes()).toHaveLength(1)
+
+            olderPage.resolve(beforeResponse([], { hasMore: true, nextBeforeAt: 9_000, nextBeforeSeq: 9 }))
+            await expect(loading).resolves.toMatchObject({ kind: 'applied', addedRenderableCount: 0 })
+            expect(getMessageWindowState(id).messages).toBe(messages)
+            vi.advanceTimersByTime(250)
+            expect(writes()).toHaveLength(2)
+            expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ oldestPositionAt: 9_000, oldestPositionSeq: 9 })
+
+            updateMessageStatus(id, 'second-local', 'sent')
+            vi.advanceTimersByTime(250)
+            expect(writes()).toHaveLength(3)
+            expect(JSON.parse(sessionStorage.getItem(key)!).messages[1]).toMatchObject({ id: second.id, status: 'sent' })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('cancels a pending cache write during invalidation and persists the fresh snapshot', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('persist-invalidation')
+            const key = `hapi:message-window:v2:${id}`
+            const old = makeAgentMessage({ id: 'old', seq: 10, at: 10_000 })
+            const fresh = makeAgentMessage({ id: 'fresh', seq: 11, at: 11_000 })
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([old], { epoch: 1 }))
+                .mockResolvedValueOnce(latestResponse([fresh], { epoch: 2 }))
+            const api = createApi(getMessages)
+
+            await syncTailMessages(api, id)
+            invalidateMessageWindow(id)
+            setMessageViewMode(id, 'history')
+            vi.advanceTimersByTime(250)
+            expect(sessionStorage.getItem(key)).toBeNull()
+            expect(getMessageWindowState(id).messages).toEqual([old])
+
+            await syncTailMessages(api, id)
+            vi.advanceTimersByTime(250)
+            expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({
+                messages: [{ id: fresh.id }], epoch: 2, requiresLatestReset: false,
+            })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('ignores the V1 pending-buffer state entirely', () => {
         const id = sessionId('ignore-v1')
         sessionStorage.setItem(`hapi:message-window:v1:${id}`, JSON.stringify({

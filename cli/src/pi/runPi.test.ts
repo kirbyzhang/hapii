@@ -10,6 +10,7 @@ const harness = vi.hoisted(() => ({
     onError: null as ((error: Error) => void) | null,
     onEvent: null as ((event: Record<string, unknown>) => void) | null,
     rpcHandlers: new Map<string, (payload: unknown) => Promise<unknown>>(),
+    refreshModels: vi.fn<() => Promise<void>>(),
     killCount: 0,
     cleanupCount: 0,
     happyServerStartCount: 0,
@@ -74,12 +75,16 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
         harness.happyServerOptions = options;
         return {
             url: 'http://127.0.0.1:45678/',
-            toolNames: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            toolNames: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
             stop: () => {
                 harness.happyServerStopCount += 1;
             },
         };
     }),
+    startDisplayLinksLoopback: vi.fn(async () => ({
+        url: 'http://127.0.0.1:9/',
+        stop: vi.fn(),
+    })),
 }));
 
 vi.mock('./piTransport', () => ({
@@ -107,6 +112,8 @@ vi.mock('./piTransport', () => ({
             }
         }
 
+        refreshOmpModels(): Promise<void> { return harness.refreshModels(); }
+
         kill(): void {
             harness.killCount += 1;
         }
@@ -117,7 +124,7 @@ import { buildPiCommandInventory, failPiHistoryOnRestoreError, formatPiUserMessa
 import { bootstrapExistingSession } from '@/agent/sessionFactory';
 import { PiSession } from './session';
 import { PiHistoryRestoreError } from './conversationHistory';
-import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
@@ -132,6 +139,7 @@ beforeEach(() => {
     harness.happyServerStopCount = 0;
     harness.happyServerOptions = null;
     vi.mocked(startHappyServer).mockClear();
+    vi.mocked(startDisplayLinksLoopback).mockClear();
 });
 
 afterAll(() => {
@@ -228,6 +236,7 @@ describe('runPi startup', () => {
         harness.session.emitSessionReady.mockReset();
         harness.session.sendSessionEvent.mockReset();
         harness.session.updateMetadata.mockReset();
+        harness.refreshModels.mockReset().mockResolvedValue(undefined);
         harness.killCount = 0;
         harness.cleanupCount = 0;
         harness.happyServerStartCount = 0;
@@ -250,6 +259,90 @@ describe('runPi startup', () => {
             { type: 'get_available_models' },
             { type: 'get_commands' },
         ]);
+    });
+
+    it('refreshes native OMP models and its cache without changing model, effort or chat', async () => {
+        // Keep the run promise wrapped: an async helper must not await the daemon loop.
+        harness.throwOnGetCommands = false;
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {
+            sessionId: 'native-test', sessionFile: '/tmp/native-test.jsonl', isSettled: true, model: { id: 'old', provider: 'CPA' }, thinkingLevel: 'high',
+        } });
+        await completeHistoryBaseline();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        harness.onEvent!({ type: 'response', command: 'get_available_models', success: true, data: { models: [{ id: 'old', provider: 'CPA' }] } });
+        const pending = harness.rpcHandlers.get(RPC_METHODS.RefreshOmpModels)!({});
+        await vi.waitFor(() => expect(harness.refreshModels).toHaveBeenCalledOnce());
+        const request = await vi.waitFor(() => {
+            const command = (harness.sent as Array<{ type: string; id?: string }>).find(item => item.type === 'get_available_models' && item.id);
+            expect(command).toBeDefined();
+            return command!;
+        });
+        harness.onEvent!({ type: 'response', id: request.id, command: 'get_available_models', success: true, data: {
+            models: [{ id: 'old', provider: 'CPA' }, { id: 'gpt-6.3-astra', provider: 'CPA' }],
+        } });
+        const result = await pending;
+        expect(result).toMatchObject({ success: true, currentModelId: 'old', availableModels: [{ provider: 'CPA', modelId: 'old' }, { provider: 'CPA', modelId: 'gpt-6.3-astra' }] });
+        expect(await harness.rpcHandlers.get(RPC_METHODS.ListPiModels)!({})).toEqual(result);
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'set_model' }));
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'set_thinking_level' }));
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
+        expect(harness.killCount).toBe(0);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('preserves the OMP model cache after failed/empty refresh and allows retry', async () => {
+        harness.throwOnGetCommands = false;
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'native-test', sessionFile: '/tmp/native-test.jsonl', isSettled: true, model: { id: 'old', provider: 'CPA' } } });
+        await completeHistoryBaseline();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        harness.onEvent!({ type: 'response', command: 'get_available_models', success: true, data: { models: [{ id: 'old', provider: 'CPA' }] } });
+        const refresh = harness.rpcHandlers.get(RPC_METHODS.RefreshOmpModels)!;
+        harness.refreshModels.mockRejectedValueOnce(new Error('Catalog offline'));
+        expect(await refresh({})).toEqual({ success: false, error: 'Catalog offline' });
+        const pending = refresh({});
+        const request = await vi.waitFor(() => {
+            const command = (harness.sent as Array<{ type: string; id?: string }>).find(item => item.type === 'get_available_models' && item.id);
+            expect(command).toBeDefined();
+            return command!;
+        });
+        harness.onEvent!({ type: 'response', id: request.id, command: 'get_available_models', success: true, data: { models: [] } });
+        expect(await pending).toMatchObject({ success: false, error: expect.stringContaining('no available models') });
+        expect(await harness.rpcHandlers.get(RPC_METHODS.ListPiModels)!({})).toMatchObject({ success: true, availableModels: [{ modelId: 'old' }] });
+        const previousUpdates = harness.session.updateMetadata.mock.calls.length;
+        const previousEvents = harness.session.sendSessionEvent.mock.calls.length;
+        vi.useFakeTimers();
+        let lateId: string | undefined;
+        try {
+            const timedOut = refresh({});
+            await vi.advanceTimersByTimeAsync(0);
+            lateId = (harness.sent as Array<{ type: string; id?: string }>).filter(item => item.type === 'get_available_models' && item.id).at(-1)?.id;
+            expect(lateId).toMatch(/^hapi:omp:model-refresh:/);
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await timedOut).toMatchObject({ success: false, error: expect.stringContaining('timed out') });
+        } finally { vi.useRealTimers(); }
+        harness.onEvent!({ type: 'response', id: lateId, command: 'get_available_models', success: true, data: { models: [{ id: 'late', provider: 'CPA' }] } });
+        harness.onEvent!({ type: 'response', id: lateId, command: 'get_available_models', success: false, error: 'Late failure' });
+        expect(harness.session.updateMetadata.mock.calls.length).toBe(previousUpdates);
+        expect(harness.session.sendSessionEvent.mock.calls.length).toBe(previousEvents);
+        expect(await harness.rpcHandlers.get(RPC_METHODS.ListPiModels)!({})).toMatchObject({ availableModels: [{ modelId: 'old' }] });
+        expect(harness.killCount).toBe(0);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('does not refresh OMP before native startup is ready', async () => {
+        harness.throwOnGetCommands = false;
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        expect(await harness.rpcHandlers.get(RPC_METHODS.RefreshOmpModels)!({})).toMatchObject({ success: false, error: expect.stringContaining('still starting') });
+        expect(harness.refreshModels).not.toHaveBeenCalled();
+        harness.onError?.(new Error('finish test'));
+        await running;
     });
 
     it('applies the Oh My Pi startup tier after model selection and before the first prompt', async () => {
@@ -310,7 +403,8 @@ describe('runPi startup', () => {
 
         expect(startHappyServer).toHaveBeenCalledWith(harness.session, {
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enableDisplayLinks: false,
+            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
         expect(harness.transportOptions?.env).toMatchObject({
             HAPI_PI_MCP_URL: 'http://127.0.0.1:45678/',
@@ -318,12 +412,13 @@ describe('runPi startup', () => {
         expect(harness.happyServerStopCount).toBe(1);
     });
 
-    it('does not start the peer MCP server when HAPI_DISABLE_PEER_TOOLS is set', async () => {
+    it('uses shell-only loopback and clears HAPI_PI_MCP_URL when peer tools are disabled', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1';
         process.env.HAPI_PI_MCP_URL = 'http://127.0.0.1:1/stale';
         await runPi({ workingDirectory: '/work' });
 
         expect(startHappyServer).not.toHaveBeenCalled();
+        expect(startDisplayLinksLoopback).toHaveBeenCalledWith(harness.session);
         expect(harness.transportOptions?.env?.HAPI_PI_MCP_URL).toBeUndefined();
         expect(harness.happyServerStopCount).toBe(0);
     });
@@ -1495,6 +1590,126 @@ describe('Pi built-in slash commands', () => {
         }, localId: string) => void;
         return { running, onUserMessage };
     }
+
+    async function startGoalSession(state: Record<string, unknown>) {
+        const running = runPi({ backend: 'omp', workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        const emit = harness.onEvent!;
+        emit({ type: 'response', command: 'get_state', success: true,
+            data: { sessionId: 'omp-session', isStreaming: false, isSettled: true, ...state } });
+        await completeHistoryBaseline();
+        emit({ type: 'response', command: 'get_commands', success: true,
+            data: { commands: [{ name: 'test', source: 'extension', description: 'test' }] } });
+        const send = (text: string) => harness.session.onUserMessage.mock.calls.at(-1)![0]({
+            role: 'user', content: { type: 'text', text },
+        }, text);
+        const commands = (type: string) => (harness.sent as Array<{ type: string; id: string }>).filter(c => c.type === type);
+        return { running, emit, send, commands };
+    }
+
+    it('starts OMP through native RPC and pauses during a scheduled turn ahead of a queued prompt', async () => {
+        const { running, emit, send, commands } = await startGoalSession({ goal: null });
+        const goal = { objective: 'Fix Tests', status: 'active', tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 };
+        expect(await harness.rpcHandlers.get(RPC_METHODS.ListSlashCommands)!({})).toMatchObject({
+            commands: expect.arrayContaining([expect.objectContaining({ name: 'goal', source: 'builtin' })]),
+        });
+        send('/goal Fix Tests');
+        send('next');
+        send('/goal Second task');
+        send('/goal pause');
+        await vi.waitFor(() => expect(commands('goal')[0]).toMatchObject({ op: 'create', objective: 'Fix Tests' }));
+        emit({ type: 'goal_updated', goal });
+        emit({ type: 'response', id: commands('goal')[0].id, command: 'goal', success: true, data: { goal } });
+        await vi.waitFor(() => expect(commands('get_state')).toHaveLength(2));
+        emit({ type: 'response', id: commands('get_state')[1].id, command: 'get_state', success: true,
+            data: { sessionId: 'omp-session', isSettled: false, isStreaming: false, goal: { enabled: true, goal } } });
+        await vi.waitFor(() => expect(commands('goal')[1]).toMatchObject({ op: 'create', objective: 'Second task' }));
+        emit({ type: 'response', id: commands('goal')[1].id, command: 'goal', success: false, error: 'Already active' });
+        await vi.waitFor(() => expect(commands('goal')[2]).toMatchObject({ op: 'pause' }));
+        expect(commands('prompt')).toHaveLength(0);
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledWith({
+            type: 'thread_goal_updated', threadId: 'omp-session', goal: { ...goal, threadId: 'omp-session' },
+        });
+        expect(harness.session.sendAgentMessage).toHaveBeenCalledTimes(1);
+        emit({ type: 'response', id: commands('goal')[2].id, command: 'goal', success: true, data: { goal: { ...goal, status: 'paused' } } });
+        await vi.waitFor(() => expect(harness.session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('paused') })));
+        expect(commands('prompt')).toHaveLength(0);
+        emit({ type: 'agent_settled' });
+        await vi.waitFor(() => expect(commands('prompt')).toEqual([expect.objectContaining({ message: 'next' })]));
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('does not send /goal to a model if the native RPC is unavailable', async () => {
+        const { running, send, commands } = await startGoalSession({});
+        expect(await harness.rpcHandlers.get(RPC_METHODS.ListSlashCommands)!({})).toMatchObject({
+            commands: expect.not.arrayContaining([expect.objectContaining({ name: 'goal' })]),
+        });
+        send('/goal Fix Tests');
+        await vi.waitFor(() => expect(harness.session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('Upgrade omp'),
+        })));
+        expect(commands('prompt')).toHaveLength(0);
+        expect(commands('goal')).toHaveLength(0);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('cancels a goal start waiting for a model change before it reaches OMP', async () => {
+        const { running, send, commands, emit } = await startGoalSession({ goal: null });
+        const update = harness.rpcHandlers.get(RPC_METHODS.SetSessionConfig)!({ model: { provider: 'local', modelId: 'target' } });
+        await vi.waitFor(() => expect(commands('set_model')).toHaveLength(1));
+        send('/goal Fix Tests');
+        await vi.waitFor(() => expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(
+            ['/goal Fix Tests'], { clearQueuedThinkingGrace: true },
+        ));
+        await harness.rpcHandlers.get(RPC_METHODS.Abort)!({});
+        emit({ type: 'response', command: 'set_model', id: commands('set_model')[0].id, success: true,
+            data: { id: 'target', provider: 'local' } });
+        await update;
+        await vi.waitFor(() => expect(harness.session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.stringContaining('Cancelled by abort'),
+        })));
+        expect(commands('goal')).toHaveLength(0);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('ignores a delayed settlement after aborting a scheduled goal before agent_start', async () => {
+        const { running, send, commands, emit } = await startGoalSession({ goal: null });
+        const goal = { objective: 'Fix Tests', status: 'active', tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 };
+        send('/goal Fix Tests');
+        send('next');
+        send('third');
+        await vi.waitFor(() => expect(commands('goal')).toHaveLength(1));
+        emit({ type: 'response', id: commands('goal')[0].id, command: 'goal', success: true, data: { goal } });
+        await vi.waitFor(() => expect(commands('get_state')).toHaveLength(2));
+        emit({ type: 'response', id: commands('get_state')[1].id, command: 'get_state', success: true,
+            data: { sessionId: 'omp-session', isSettled: false, isStreaming: false, goal: { enabled: true, goal } } });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!({});
+        await vi.waitFor(() => expect(commands('abort')).toHaveLength(1));
+        emit({ type: 'response', id: commands('abort')[0].id, command: 'abort', success: true });
+        await abort;
+        expect(commands('prompt')).toEqual([expect.objectContaining({ message: 'next' })]);
+        emit({ type: 'agent_settled' });
+        expect(commands('prompt')).toHaveLength(1);
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('reports one native goal failure and leaves the queue usable', async () => {
+        const { running, send, commands, emit } = await startGoalSession({ goal: null });
+        send('/goal resume');
+        send('next');
+        await vi.waitFor(() => expect(commands('goal')[0]).toMatchObject({ op: 'resume' }));
+        emit({ type: 'response', command: 'goal', id: commands('goal')[0].id, success: false, error: 'No paused goal' });
+        await vi.waitFor(() => expect(commands('prompt')[0]).toMatchObject({ message: 'next' }));
+        expect(harness.session.sendSessionEvent).toHaveBeenCalledTimes(1);
+        expect(harness.session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('No paused goal') }));
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
 
     it('executes /compact via Pi RPC, reports the summary, and holds queued prompts until it completes', async () => {
         const { running, onUserMessage } = await startReadySession();

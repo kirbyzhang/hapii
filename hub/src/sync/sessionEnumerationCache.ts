@@ -19,6 +19,7 @@
 
 interface EnumerationEntry {
     inFlight?: Promise<unknown>
+    refreshInFlight?: Promise<unknown>
     value?: unknown
     fetchedAt?: number
 }
@@ -52,6 +53,38 @@ export class SessionEnumerationCache {
      *  so a `sessionId|` prefix match is unambiguous. */
     releaseSession(sessionId: string): void {
         this.release(sessionId)
+    }
+
+    /** Wait for an explicit refresh while retaining the last good value for
+     * ordinary readers. Detach earlier fetches so a late stale result cannot
+     * replace the explicit refresh. */
+    async refresh<T>(
+        key: string,
+        fetch: () => Promise<T>,
+        isCacheable: (value: T) => boolean = () => true
+    ): Promise<T> {
+        const previous = this.entries.get(key)
+        if (previous?.refreshInFlight) return previous.refreshInFlight as Promise<T>
+        const entry: EnumerationEntry = {
+            value: previous?.value,
+            fetchedAt: previous?.fetchedAt
+        }
+        this.entries.set(key, entry)
+        const started = (async () => fetch())().then((value) => {
+            if (isCacheable(value)) {
+                entry.value = value
+                entry.fetchedAt = (this.options.now ?? Date.now)()
+            }
+            return value
+        })
+        entry.inFlight = started
+        entry.refreshInFlight = started
+        try {
+            return await started
+        } finally {
+            entry.inFlight = undefined
+            entry.refreshInFlight = undefined
+        }
     }
 
     async get<T>(

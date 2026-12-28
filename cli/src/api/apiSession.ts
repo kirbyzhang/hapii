@@ -224,6 +224,18 @@ export class ApiSessionClient extends EventEmitter {
     private hasConnectedOnce = false
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
+    /** Latest background-task snapshot, replayed on (re)connect. */
+    private backgroundTasksSnapshot: Parameters<ClientToServerEvents['message']>[0] | null = null
+    private peerReplyWaits = 0
+    private lastSentKeepAlive: string | null = null
+    /**
+     * Set once session-end is sent. The hub marks a session active on every
+     * session-alive, so nothing may send one afterwards: not a late heartbeat,
+     * and not the reconnect handler, which runs right after socket.io flushes
+     * a session-end buffered while offline.
+     */
+    private sessionEnded = false
+    private holdUndelivered = false
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
@@ -330,6 +342,12 @@ if (isReconnect) {
                 if (this.state === 'active' && this.allowReconnect) this.emit('connected')
             })
             this.hasConnectedOnce = true
+            if (this.sessionEnded) return
+            // The hub keeps the task list in memory and Claude reports it only
+            // on change, so a restarted hub would read this session as idle.
+            // Sent before the heartbeat that marks the session active.
+            if (this.backgroundTasksSnapshot) this.socket.emit('message', this.backgroundTasksSnapshot)
+            this.lastSentKeepAlive = JSON.stringify(this.latestKeepAlive)
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
                 time: Date.now(),
@@ -338,8 +356,12 @@ if (isReconnect) {
             })
         })
 
-        this.socket.on('rpc-request', async (data: { method: string; params: string }, callback: (response: string) => void) => {
+        this.socket.on('rpc-request', async (data: { method: string; params: string; requestId?: string }, callback: (response: string) => void) => {
             callback(await this.rpcHandlerManager.handleRequest(data))
+        })
+
+        this.socket.on('rpc-cancel', ({ requestId }) => {
+            this.rpcHandlerManager.cancelRequest(requestId)
         })
 
         this.socket.on('disconnect', (reason) => {
@@ -959,6 +981,16 @@ if (isReconnect) {
                     timeout: 15_000
                 }
             )
+            // Keep process-wide hub prefs in sync with live GET fields (same as ApiClient.getSession).
+            const policy = response.data?.agentTitlePolicy
+            if (policy === 'name_once' || policy === 'allow_rename') {
+                const { applyHubAgentTitlePolicy } = await import('@/modules/common/agentTitlePolicy')
+                applyHubAgentTitlePolicy(policy)
+            }
+            if (typeof response.data?.sessionSummaryContract === 'boolean') {
+                const { applyHubSessionSummaryContract } = await import('@/modules/common/sessionSummaryInstruction')
+                applyHubSessionSummaryContract(response.data.sessionSummaryContract)
+            }
             const session = response.data?.session
             if (!session || typeof session.metadataVersion !== 'number') return false
             if (session.metadata !== null && !MetadataSchema.safeParse(session.metadata).success) return false
@@ -1109,7 +1141,14 @@ if (isReconnect) {
         await this.backfillInFlight
     }
 
-    sendClaudeSessionMessage(body: RawJSONLines): void {
+    /**
+     * Project a Claude transcript row to the hub.
+     * @param opts.nativeChainIds When true, copy uuid/parentUuid into message
+     *   meta for cold resume (#2853). Only pass for rows read from Claude's
+     *   native JSONL — SDK-converted rows use generated IDs that must not be
+     *   stored as native chain identity.
+     */
+    sendClaudeSessionMessage(body: RawJSONLines, opts?: { nativeChainIds?: boolean }): void {
         let content: MessageContent
         // Preserve transcript time for agent output and genuine local input.
         // Replaying a historical user row must not promote the session as if
@@ -1131,7 +1170,18 @@ if (isReconnect) {
                 },
                 meta: {
                     sentFrom: 'cli',
-                    ...(isTranscriptEcho ? { isTranscriptEcho: true } : {})
+                    ...(isTranscriptEcho ? { isTranscriptEcho: true } : {}),
+                    // Declared on MessageMetaSchema — Zod would strip undeclared keys.
+                    ...(opts?.nativeChainIds === true && typeof body.uuid === 'string'
+                        ? { uuid: body.uuid }
+                        : {}),
+                    ...(opts?.nativeChainIds === true && 'parentUuid' in body
+                        ? {
+                            parentUuid: typeof body.parentUuid === 'string'
+                                ? body.parentUuid
+                                : null
+                        }
+                        : {})
                 }
             }
         } else {
@@ -1153,12 +1203,14 @@ if (isReconnect) {
             }
         }
 
+        const payload = {
+            sid: this.sessionId,
+            message: content,
+            ...(createdAt !== undefined ? { createdAt } : {})
+        }
+        if (body.type === 'system' && body.subtype === 'background_tasks_changed') this.backgroundTasksSnapshot = payload
         this.emitOrQueue(() => {
-            this.socket.emit('message', {
-                sid: this.sessionId,
-                message: content,
-                ...(createdAt !== undefined ? { createdAt } : {})
-            })
+            this.socket.emit('message', payload)
         })
 
         if (body.type === 'summary' && 'summary' in body && 'leafUuid' in body) {
@@ -1235,6 +1287,8 @@ if (isReconnect) {
     } | {
         type: 'message'
         message: string
+        /** Pi extension custom message: web renders a labelled card; older web shows plain text. */
+        customType?: string
     } | {
         type: 'error'
         message: string
@@ -1372,10 +1426,16 @@ if (isReconnect) {
         }
     ): void {
         this.latestKeepAlive = { thinking, mode, ...(runtime ?? {}) }
-        if (this.state !== 'active' || !this.socket.connected) {
+        if (this.sessionEnded || this.state !== 'active' || !this.socket.connected) {
             return
         }
-        this.socket.volatile.emit('session-alive', {
+        // Volatile packets are discarded whenever the transport is mid-write, which is
+        // usual at a turn's start and end. Only an unchanged repeat may be lost.
+        const key = JSON.stringify(this.latestKeepAlive)
+        const unchanged = key === this.lastSentKeepAlive
+        this.lastSentKeepAlive = key
+        const target = unchanged ? this.socket.volatile : this.socket
+        target.emit('session-alive', {
             sid: this.sessionId,
             time: Date.now(),
             ...this.latestKeepAlive
@@ -1392,7 +1452,10 @@ if (isReconnect) {
         }, 'droppable')
     }
 
-    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }): void {
+    emitMessagesConsumed(
+        localIds: string[],
+        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean }
+    ): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
@@ -1400,11 +1463,15 @@ if (isReconnect) {
         // inside `onUserMessage`) should set it — normal queue drains still
         // need the grace so the spinner doesn't flicker between drain and
         // backend.prompt start.
+        // `maintenance` is a separate axis from the grace: it says this
+        // acknowledgement consumed a COMMAND rather than delivering a prompt,
+        // so the hub must not read it as an answer to a blocked report (#1717).
         const payload: {
             sid: string
             localIds: string[]
             clearQueuedThinkingGrace?: boolean
             steered?: boolean
+            maintenance?: boolean
         } = {
             sid: this.sessionId,
             localIds
@@ -1414,6 +1481,9 @@ if (isReconnect) {
         }
         if (options?.steered) {
             payload.steered = true
+        }
+        if (options?.maintenance) {
+            payload.maintenance = true
         }
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
     }
@@ -1443,14 +1513,30 @@ if (isReconnect) {
         }))
     }
 
+    /** The hub can accept more rows until session-end, after local upload cleanup. */
+    holdUndeliveredOnEnd(): void {
+        this.holdUndelivered = true
+    }
+
     sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
         if (this.state === 'active') {
-            if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
+            if (this.holdUndelivered || options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
+        this.sessionEnded = true
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
+            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, holdUndelivered: this.holdUndelivered || undefined })
         })
+    }
+
+    /** Tell the hub how many peer replies this process is watching for; they are lost if it stops. */
+    trackPeerReplyWait<T>(wait: Promise<T>): Promise<T> {
+        const report = (change: 1 | -1) => {
+            this.peerReplyWaits += change
+            this.updateMetadata((metadata) => ({ ...metadata, peerReplyWaits: this.peerReplyWaits }))
+        }
+        report(1)
+        return wait.finally(() => report(-1))
     }
 
     /**
@@ -1474,13 +1560,15 @@ if (isReconnect) {
         this.updateMetadata((metadata) => ({ ...metadata, waiting: null }), options)
     }
 
-    updateMetadata(handler: (metadata: Metadata) => Metadata, options?: { signal?: AbortSignal }): void {
+    updateMetadata(handler: (metadata: Metadata) => Metadata, options?: { signal?: AbortSignal; skipUnchanged?: boolean }): void {
         const signal = options?.signal
         if (signal?.aborted) return
         if (this.state !== 'active') {
             if (this.state === 'closed') return
             const current = this.metadata ?? ({} as Metadata)
-            this.metadata = handler(current)
+            const updated = handler(current)
+            if (options?.skipUnchanged && updated === current) return
+            this.metadata = updated
             if (this.state === 'materializing') {
                 this.metadataChangedDuringAttempt = true
             }
@@ -1498,6 +1586,7 @@ if (isReconnect) {
 
                 const current = this.metadata ?? ({} as Metadata)
                 const updated = handler(current)
+                if (options?.skipUnchanged && updated === current) return
                 if (!this.socket.connected) {
                     throw new Error('Socket not connected')
                 }

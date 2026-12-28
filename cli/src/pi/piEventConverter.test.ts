@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { convertPiCompactionUsage, convertPiEvent, convertPiTurnUsage } from './piEventConverter';
+import { convertPiCustomMessage, convertPiCompactionUsage, convertPiEvent, convertPiTurnUsage } from './piEventConverter';
 import type { PiAgentEvent } from './types';
 
 // 1x1 red PNG.
@@ -108,6 +108,65 @@ describe('convertPiEvent', () => {
         })).toEqual([{
             type: 'tool_call', id: 'tc-1', name: 'read_file', input: { path: '/foo.ts' }, status: 'in_progress', progress: { linesRead: 10 },
         }]);
+    });
+
+    it.each([
+        { state: 'completed', exitCode: 0, status: 'completed' },
+        { state: 'failed', exitCode: 1, status: 'failed' },
+        { state: 'cancelled', exitCode: undefined, status: 'failed' },
+    ] as const)('settles an Oh My Pi background job in state $state after the tool returns a job handle', ({ state, exitCode, status }) => {
+        const tool = { toolCallId: 'async-bash', toolName: 'bash' };
+        const args = { command: 'build' };
+        const runningJob = { state: 'running', jobId: 'job-1', type: 'bash' };
+        const partialResult = {
+            content: [{ type: 'text', text: 'Build exited' }],
+            details: { async: { ...runningJob, state }, exitCode },
+        };
+
+        const events: PiAgentEvent[] = [
+            { ...tool, type: 'tool_execution_start', args },
+            {
+                ...tool, type: 'tool_execution_end', isError: false,
+                result: {
+                    content: [{ type: 'text', text: 'Build still running' }],
+                    details: { async: runningJob },
+                },
+            },
+            { ...tool, type: 'tool_execution_update', args, partialResult },
+        ];
+        expect(events.flatMap(event => convertPiEvent(event, 'omp'))).toEqual([
+            { type: 'tool_call', id: 'async-bash', name: 'bash', input: args, status: 'in_progress' },
+            { type: 'tool_result', id: 'async-bash', output: 'Build still running', status: 'completed' },
+            { type: 'tool_call', id: 'async-bash', name: 'bash', input: args, status, progress: partialResult },
+        ]);
+        expect(convertPiEvent(events[2], 'pi')[0]).toMatchObject({ status: 'in_progress' });
+    });
+
+    it.each([
+        { async: { state: 'running', jobId: 'job-1', type: 'bash' } },
+        { async: { state: 'canceled', jobId: 'job-1', type: 'bash' } },
+        { async: { state: 'unknown', jobId: 'job-1', type: 'bash' } },
+        { async: { state: 'failed' } },
+        { exitCode: 1 },
+    ])('keeps Oh My Pi progress running without an explicit terminal job state (%j)', (details) => {
+        const partialResult = { details };
+        expect(convertPiEvent({
+            type: 'tool_execution_update', toolCallId: 'async-bash', toolName: 'bash', args: {}, partialResult,
+        }, 'omp')[0]).toMatchObject({ status: 'in_progress', progress: partialResult });
+    });
+
+    it('retains the Oh My Pi background job status when its progress preview is shortened', () => {
+        const [message] = convertPiEvent({
+            type: 'tool_execution_update', toolCallId: 'large-progress', toolName: 'bash', args: {},
+            partialResult: {
+                content: [{ type: 'text', text: 'x'.repeat(1_100_000) }],
+                details: { async: { state: 'failed', jobId: 'job-1', type: 'bash' }, exitCode: 1 },
+            },
+        }, 'omp');
+
+        expect(message).toMatchObject({ type: 'tool_call', status: 'failed' });
+        if (message?.type !== 'tool_call') throw new Error('Expected tool call');
+        expect(message.progress).toEqual(expect.stringContaining('output shortened'));
     });
 
     it('should convert tool_execution_end (success) to tool_result AgentMessage', () => {
@@ -400,5 +459,30 @@ describe('convertPiEvent', () => {
         weird.assistantMessageEvent = undefined;
         // Should not throw
         expect(convertPiEvent(weird as unknown as PiAgentEvent)).toEqual([]);
+    });
+});
+
+describe('convertPiCustomMessage', () => {
+    const end = (message: Record<string, unknown>) => ({ type: 'message_end', message } as PiAgentEvent);
+
+    it('accepts string and block-array content, text only', () => {
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'demo', content: 'hi', display: true })))
+            .toEqual({ customType: 'demo', message: 'hi' });
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'demo', display: true, content: [
+            { type: 'text', text: 'a' }, { type: 'image', data: 'x', mimeType: 'image/png' }, { type: 'text', text: 'b' },
+        ] }))).toEqual({ customType: 'demo', message: 'a\nb' });
+    });
+
+    it('ignores display:false, other roles, message_start and empty content', () => {
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'd', content: 'x', display: false }))).toBeNull();
+        expect(convertPiCustomMessage(end({ role: 'assistant', content: 'x', display: true }))).toBeNull();
+        expect(convertPiCustomMessage({ type: 'message_start', message: { role: 'custom', content: 'x', display: true } } as PiAgentEvent)).toBeNull();
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'd', content: '  ', display: true }))).toBeNull();
+    });
+
+    it('truncates oversized content', () => {
+        const out = convertPiCustomMessage(end({ role: 'custom', customType: 'd', content: 'x'.repeat(30_000), display: true }));
+        expect(out!.message.length).toBeLessThan(20_100);
+        expect(out!.message.endsWith('(truncated)')).toBe(true);
     });
 });

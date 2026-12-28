@@ -227,6 +227,19 @@ function shouldPersistState(state: InternalState): boolean {
         || state.newestPositionAt !== null
 }
 
+function didPersistedStateChange(previous: PersistedMessageWindowState, next: PersistedMessageWindowState): boolean {
+    return previous.messages !== next.messages
+        || previous.hasMore !== next.hasMore
+        || previous.oldestPositionAt !== next.oldestPositionAt
+        || previous.oldestPositionSeq !== next.oldestPositionSeq
+        || previous.newestPositionAt !== next.newestPositionAt
+        || previous.newestPositionSeq !== next.newestPositionSeq
+        || previous.contextNewestAt !== next.contextNewestAt
+        || previous.contextNewestSeq !== next.contextNewestSeq
+        || previous.epoch !== next.epoch
+        || previous.requiresLatestReset !== next.requiresLatestReset
+}
+
 function persistState(sessionId: string, state: InternalState): void {
     if (!isSessionStorageAvailable()) {
         return
@@ -541,6 +554,7 @@ function notifyImmediate(sessionId: string): void {
 }
 
 function setState(sessionId: string, next: InternalState, immediate = false): void {
+    const previous = states.get(sessionId)
     touchSessionAccess(sessionId)
     states.set(sessionId, next)
     // A latest-reset state still contains the previous server snapshot. Do not
@@ -548,7 +562,7 @@ function setState(sessionId: string, next: InternalState, immediate = false): vo
     // flight; a reload during the reset must not resurrect removed messages.
     if (next.requiresLatestReset) {
         pendingPersistSessionIds.delete(sessionId)
-    } else {
+    } else if (!previous || didPersistedStateChange(previous, next)) {
         schedulePersist(sessionId)
     }
     if (immediate) {
@@ -765,8 +779,12 @@ function trimPreservingQueued(
     const kept = mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued)
     const parents = findDroppedSubagentParents(regularTrim.kept, regularTrim.dropped)
     const parentIds = new Set(parents.map((message) => message.id))
+    const retained = parents.length > 0 ? mergeMessages(kept, parents) : kept
+    // Keep the original reference when trimming preserved every row and its
+    // position. Returning a fresh array would trigger rendering and persistence.
+    const unchanged = retained.length === incoming.length && retained.every((row, index) => row === incoming[index])
     return {
-        kept: parents.length > 0 ? mergeMessages(kept, parents) : kept,
+        kept: unchanged ? incoming : retained,
         dropped: [
             ...regularTrim.dropped.filter((message) => !parentIds.has(message.id)),
             ...agentRunTrim.dropped

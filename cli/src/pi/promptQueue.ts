@@ -43,6 +43,14 @@ export class PiPromptQueue {
         else this.entries.splice(index, 0, entry);
     }
 
+    /** Native goal RPCs are valid during a turn. In particular OMP must
+     * reject duplicate creates now, not after the original goal completes. */
+    dequeueGoalControl(): PiPromptQueueEntry | undefined {
+        const index = this.entries.findIndex(entry => isPiSpecialQueued(entry)
+            && (entry.command.type === 'goal' || entry.command.type === 'goal-help'));
+        return index === -1 ? undefined : this.entries.splice(index, 1)[0];
+    }
+
     dequeue(): PiPromptQueueEntry | undefined {
         return this.entries.shift();
     }

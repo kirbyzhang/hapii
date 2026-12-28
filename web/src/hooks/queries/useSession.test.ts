@@ -109,6 +109,16 @@ it('does not resurrect a stopped session from its pre-expiry heartbeat replay', 
     view.unmount(); client.clear()
 })
 
+it('does not replay the deleted session’s live observations into a redirect survivor', async () => {
+    const client = new QueryClient()
+    const survivor = { id: 'survivor', active: false, activeAt: 1, thinking: false } as Session
+    const result = await readSessionWithLiveUpdates(client, 'deleted', async () => {
+        observeSessionDetail(client, 'deleted', { active: true, activeAt: 5, thinking: true })
+        return { session: survivor }
+    })
+    expect(result.session).toEqual(survivor)
+})
+
 it('does not let a replayed queued-turn event reopen a stopped turn', async () => {
     const client = new QueryClient()
     const result = await readSessionWithLiveUpdates(client, 'stopped', async () => {

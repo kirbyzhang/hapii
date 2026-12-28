@@ -3,14 +3,17 @@
  *
  * Product rule (#1452): never paint a clickable control that SPA-404s.
  * Prefer session file preview when the target looks like a workspace file;
- * known in-app routes stay navigable; everything else path-like is inert text.
+ * known in-app routes stay navigable; external absolute file links require
+ * confirmation; everything else path-like is inert text.
  */
 
 import { COMMON_FILE_EXTENSIONS } from '@/lib/remark-file-path-links'
+import { decodeSandboxFileHref } from '@/lib/sandbox-file-links'
 
 export type MarkdownHrefDecision =
     | { action: 'navigate' }
     | { action: 'file'; path: string }
+    | { action: 'external-file'; path: string }
     | { action: 'inert' }
 
 const STATIC_SPA_PATHS = new Set([
@@ -205,8 +208,17 @@ export function classifyNoSchemeHref(
     }
 
     if (path.startsWith('/') && hasKnownFileExtension(path)) {
-        if (!workspacePath || !isWithinWorkspace(path, workspacePath)) {
-            return { action: 'inert' }
+        if (!workspacePath) return { action: 'inert' }
+        if (!isWithinWorkspace(path, workspacePath)) {
+            // Explicit absolute links are also used for generated artifacts.
+            // Reuse the sandbox path grammar without treating them as SPA URLs
+            // or relaxing the runner's ordinary workspace read endpoint.
+            // Literal :line suffixes are editor locations; an encoded colon is
+            // part of the filename and must not select a different file.
+            const externalPath = decodeSandboxFileHref(`sandbox:${stripLineSuffix(rawPath)}`)
+            return externalPath
+                ? { action: 'external-file', path: externalPath }
+                : { action: 'inert' }
         }
         return { action: 'file', path }
     }

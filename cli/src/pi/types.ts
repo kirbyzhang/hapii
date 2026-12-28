@@ -194,6 +194,7 @@ import type { PiCommandSummary } from '@hapi/protocol/apiTypes'
 export type { PiThinkingLevel, PiCommandSummary }
 
 export type PiRpcCommand =
+    | (import('./ompGoal').OmpGoalCommand & { id?: string })
     | { id?: string; type: 'prompt'; message: string; images?: PiImageContent[]; streamingBehavior?: 'steer' | 'followUp' }
     | { id?: string; type: 'steer'; message: string; images?: PiImageContent[] }
     | { id?: string; type: 'follow_up'; message: string; images?: PiImageContent[] }
@@ -217,6 +218,7 @@ export type PiRpcCommand =
 // ============================================================================
 
 export interface PiResponseEvent {
+    id?: string;
     type: 'response';
     command: string;
     success: boolean;

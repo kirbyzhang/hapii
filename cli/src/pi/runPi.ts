@@ -14,11 +14,12 @@ import { parsePiModels, parsePiCommands, PiRpcTimeoutError, sendPiRpcAndWait, wi
 import { convertPiCompactionUsage } from './piEventConverter';
 import { PiThinkingLevelSchema, SetSessionConfigPayloadSchema, PiCompactResultSchema, PiFullSessionStatsSchema, OmpFastModeResultSchema } from './schemas';
 import type { PiImageContent, PiThinkingLevel } from './types';
+import { formatOmpGoal, OMP_GOAL_HELP, OmpGoalResult } from './ompGoal';
 import { parsePiSpecialCommand, parseLeadingSlashName, type PiSpecialCommand } from './specialCommands';
 import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promptQueue';
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializeOmpConfig, materializePiExtension } from './hapiExtension';
-import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { ListPiModelsResponse, PiCommandSummary, PiModelSummary, SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
@@ -253,11 +254,18 @@ export async function runPi(opts: {
 
     const extensionPath = await materializePiExtension();
     const ompConfig = backend === 'omp' ? await materializeOmpConfig() : null;
-    const peerMcpServer = isPeerToolsDisabled()
+    // Always refresh the dedicated shell listener so a prior peer-tools-off URL
+    // cannot strand shell callers after reopen with peer tools enabled.
+    // Peer tools off: loopback only (no unauthenticated display_image MCP).
+    // Peer tools on: loopback + HappyServer for peer MCP.
+    const peerToolsDisabled = isPeerToolsDisabled();
+    const displayLinksLoopback = await startDisplayLinksLoopback(apiSession);
+    const peerMcpServer = peerToolsDisabled
         ? null
         : await startHappyServer(apiSession, {
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enableDisplayLinks: false,
+            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
     const transportArgs = ['--mode', backend === 'omp' ? 'rpc-ui' : 'rpc', '--extension', extensionPath];
     if (backend === 'omp') {
@@ -267,7 +275,12 @@ export async function runPi(opts: {
         transportArgs.push('--session', opts.resumeSessionId);
     }
     const transportEnv = { ...process.env };
-    if (backend === 'omp') transportEnv.PI_RPC_EMIT_TITLE = '1';
+    if (backend === 'omp') {
+        transportEnv.PI_RPC_EMIT_TITLE = '1';
+        transportEnv.HAPI_OMP_MODEL_REFRESH = '1';
+    } else {
+        delete transportEnv.HAPI_OMP_MODEL_REFRESH;
+    }
     if (peerMcpServer) {
         transportEnv.HAPI_PI_MCP_URL = peerMcpServer.url;
     } else {
@@ -373,6 +386,7 @@ export async function runPi(opts: {
         cleanupInitiated = true;
         steerDispatcher?.stop();
         piSession.cancelReadyGate();
+        displayLinksLoopback?.stop();
         peerMcpServer?.stop();
         await lifecycle.cleanupAndExit();
     };
@@ -481,6 +495,7 @@ export async function runPi(opts: {
     // prompt pump from dispatching the next FIFO item Pi would reject
     // ("Cannot submit a prompt while compaction is in progress").
     let piSpecialCommandInFlight = false;
+    let goalStart: 'waiting' | 'sent' | 'cancelled' | null = null;
     // Tracks a dequeued /compact through the gap between queue dispatch and
     // the compact RPC actually being issued (the runtime-mutation lock can
     // be held by an earlier mutation). Abort uses it to cancel a compact
@@ -590,15 +605,16 @@ export async function runPi(opts: {
         ) return;
         // A head-of-line /compact stays interruptible while Pi is streaming:
         // Pi's compact() aborts the active generation itself, so a long or
-        // stuck turn can still be compacted from HAPI. Every other item waits
-        // for the stream to settle (FIFO order preserved).
+        // stuck turn can still be compacted from HAPI. Goal controls also
+        // need to reach a running OMP session before it settles.
         const next = promptQueue.peek();
         const canInterrupt = next !== undefined
             && isPiSpecialQueued(next)
             && next.command.type === 'compact'
             && piSession.piIsStreaming;
-        if (!canInterrupt && (piSession.piIsStreaming || promptCommandInFlight)) return;
-        const dequeued = promptQueue.dequeue();
+        const busy = piSession.piIsStreaming || promptCommandInFlight;
+        const dequeued = !busy || canInterrupt ? promptQueue.dequeue()
+            : backend === 'omp' && piSession.piIsStreaming ? promptQueue.dequeueGoalControl() : undefined;
         if (!dequeued) return;
         if (isPiSpecialQueued(dequeued)) {
             // Slash commands share the prompt FIFO so dispatch order matches
@@ -920,6 +936,35 @@ export async function runPi(opts: {
         }
     });
 
+    if (backend === 'omp') {
+        let pendingModelRefresh: Promise<ListPiModelsResponse> | undefined;
+        apiSession.rpcHandlerManager.registerHandler<Record<string, never>, ListPiModelsResponse>(
+            RPC_METHODS.RefreshOmpModels,
+            () => {
+                if (pendingModelRefresh) return pendingModelRefresh;
+                pendingModelRefresh = (async (): Promise<ListPiModelsResponse> => {
+                    try {
+                        if (!piSession.isReady || !piSession.isNativeReady || !piSession.isStartupModelSettled) {
+                            throw new Error('Oh My Pi is still starting. Try refreshing again when the session is ready.');
+                        }
+                        return await piSession.runRuntimeMutation(async () => {
+                            await transport.refreshOmpModels();
+                            const data = await sendPiRpcAndWait(piSession, transport, { type: 'get_available_models' }, 5_000, { readOnlyModelCatalog: true });
+                            const models = parsePiModels(data, backend);
+                            if (models.length === 0) throw new Error('Oh My Pi returned no available models after refresh');
+                            piSession.cachedPiModels = models;
+                            piSession.updateMetadata(meta => ({ ...meta, [availableModelsKey]: models }));
+                            return { success: true, availableModels: models, currentModelId: piSession.currentModel };
+                        }, { wait: false });
+                    } catch (error) {
+                        return { success: false, error: error instanceof Error ? error.message : 'Failed to refresh Oh My Pi models' };
+                    }
+                })().finally(() => { pendingModelRefresh = undefined; });
+                return pendingModelRefresh;
+            }
+        );
+    }
+
     // --- Pi model discovery RPC ---
     apiSession.rpcHandlerManager.registerHandler<Record<string, never>, ListPiModelsResponse>(
         RPC_METHODS.ListPiModels,
@@ -980,13 +1025,15 @@ export async function runPi(opts: {
         RPC_METHODS.ListSlashCommands,
         async () => {
             const { slashCommands } = buildPiCommandInventory(await getPiCommands());
+            const builtins = getBuiltinSlashCommands(backend);
+            // Do not advertise /goal in offline menus or sessions still running
+            // older wrappers: those would forward it to the model as text.
+            if (backend === 'omp' && piSession.ompGoals.supported) {
+                builtins.push({ name: 'goal', description: 'Start, show, pause, resume, or drop an Oh My Pi goal', source: 'builtin' });
+            }
             return {
                 success: true,
-                // Pi's get_commands only reports extension commands, prompt
-                // templates, and skills — never its TUI builtins. Merge the
-                // HAPI-side builtin list (the subset translatable to Pi RPC)
-                // so the web / menu exposes /compact, /session, /model, /help.
-                commands: mergeSlashCommands([...getBuiltinSlashCommands(backend), ...slashCommands]),
+                commands: mergeSlashCommands([...builtins, ...slashCommands]),
             };
         }
     );
@@ -1012,7 +1059,42 @@ export async function runPi(opts: {
 
         switch (command.type) {
             case 'help':
-                sendEvent(backend === 'omp' ? PI_HELP_TEXT.replace('HAPI Pi', 'HAPI Oh My Pi') : PI_HELP_TEXT);
+                sendEvent(backend === 'omp'
+                    ? PI_HELP_TEXT.replace('HAPI Pi', 'HAPI Oh My Pi') + (piSession.ompGoals.supported ? '\n' + OMP_GOAL_HELP : '')
+                    : PI_HELP_TEXT);
+                return;
+            case 'goal-help':
+                sendEvent(OMP_GOAL_HELP);
+                return;
+            case 'goal':
+                if (!piSession.ompGoals.supported) {
+                    sendEvent('Oh My Pi goal RPC is unavailable. Upgrade omp to 19.6.1 or later and reopen the session.');
+                    return;
+                }
+                if (command.op === 'create' || command.op === 'resume') goalStart = 'waiting';
+                try {
+                    await piSession.runRuntimeMutation(async () => {
+                        if (goalStart === 'cancelled' || abortInFlight) throw new Error('Cancelled by abort');
+                        if (goalStart === 'waiting') goalStart = 'sent';
+                        const data = await sendPiRpcAndWait(piSession, transport, command);
+                        const result = OmpGoalResult.safeParse(data);
+                        if (!result.success) throw new Error('Invalid Oh My Pi goal response');
+                        piSession.ompGoals.observe(result.data);
+                        sendEvent(command.op === 'drop' ? 'Oh My Pi goal cleared.' : formatOmpGoal(result.data.goal));
+                        if (goalStart === 'sent') {
+                            // Native continuation is scheduled asynchronously. Observe its
+                            // settlement barrier before allowing the next queued prompt.
+                            await sendPiRpcAndWait(piSession, transport, { type: 'get_state' });
+                        }
+                    });
+                } catch (error) {
+                    sendEvent(`Oh My Pi /goal failed: ${errorDetail(error)}`);
+                    if (error instanceof PiRpcTimeoutError && command.op !== 'get') {
+                        failNativeStartup(new Error(`Oh My Pi goal state is indeterminate: ${error.message}`));
+                    }
+                } finally {
+                    goalStart = null;
+                }
                 return;
             case 'session': {
                 try {
@@ -1212,7 +1294,7 @@ export async function runPi(opts: {
             const isCustomCommand = Boolean(name && discovered.some((item) => item.name.toLowerCase() === name.toLowerCase()));
             const specialCommand = isCustomCommand
                 ? null
-                : parsePiSpecialCommand(message.content.text);
+                : parsePiSpecialCommand(message.content.text, backend);
             if (specialCommand) {
                 // Enter the same FIFO as prompts so dispatch order matches
                 // arrival order (a /compact typed after a queued prompt never
@@ -1353,7 +1435,10 @@ export async function runPi(opts: {
         transportEvents?.cancelPendingExtensionUi('Pi prompt aborted', { sendResponse: true });
         const abortedLocalId = activePromptLocalId;
         const hadActivePrompt = promptCommandInFlight;
-        const hadNativeWork = hadActivePrompt || piSession.piIsStreaming;
+        // A start waiting behind a model change must stay cancelled even
+        // after this abort completes and releases the prompt pump.
+        if (goalStart === 'waiting') goalStart = 'cancelled';
+        const hadNativeWork = hadActivePrompt || piSession.piIsStreaming || goalStart === 'sent';
         const abortBoundary = hadActivePrompt ? createAbortGuard(deadlineAt) : null;
         if (abortBoundary) {
             activeAbortGuard = abortBoundary.guard;

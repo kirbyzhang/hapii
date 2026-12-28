@@ -1,11 +1,15 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode, TextareaHTMLAttributes } from 'react'
 import { useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import { ApiClient } from '@/api/client'
+import { usePiModels } from '@/hooks/queries/usePiModels'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
 import type { ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
+import type { PiModelSummary } from '@/types/api'
 import { HappyComposer } from './HappyComposer'
 
 /**
@@ -148,6 +152,16 @@ describe('HappyComposer generic model/effort value buttons', () => {
         localStorage.removeItem('hapi.fue.v1.rich-composer-mentions')
         runtime.snapshot.thread.isDisabled = false
         runtime.sentIntents = []
+        vi.unstubAllGlobals()
+    })
+
+    it.each(['pi', 'omp'])('shows live extension status and hides stale widgets after %s stops', (flavor) => {
+        const agentState = { piExtensionUi: { status: { task: 'Indexing project' } } }
+        renderComposer(flavor, { active: true, agentState })
+        expect(screen.getByText('Indexing project')).toBeVisible()
+        cleanup()
+        renderComposer(flavor, { active: false, agentState })
+        expect(screen.queryByText('Indexing project')).toBeNull()
     })
 
     it('shows model and effort value buttons for Claude on wide viewports', () => {
@@ -353,14 +367,133 @@ describe('HappyComposer generic model/effort value buttons', () => {
                 { provider: 'vertex', modelId: 'gemini-2.5-pro', name: 'Vertex Gemini 2.5 Pro', reasoning: true },
             ],
             piSelectedModel: { provider: 'gemini', modelId: 'gemini-2.5-pro' },
+            onRefreshModels: vi.fn(),
         })
         fireEvent.click(screen.getByRole('button', { name: 'Gemini 2.5 Pro' }))
         expect(screen.getByText('Model')).toBeTruthy()
         // The value button label and the matching sheet row share the model name.
         expect(screen.getAllByText('Gemini 2.5 Pro').length).toBeGreaterThan(1)
         expect(screen.getByText('Vertex Gemini 2.5 Pro')).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Refresh model list' })).toBeNull()
         // Anchored open from the model button: the Effort section stays collapsed.
         expect(screen.queryByText('Effort')).toBeNull()
+    })
+
+    it.each([false, true])('refreshes an open Oh My Pi model list without changing the model (narrow: %s)', async (narrow) => {
+        runtime.narrowViewport = narrow
+        runtime.snapshot.composer.text = 'Keep this draft'
+        let finishFirstRefresh!: (response: Response) => void
+        const firstRefresh = new Promise<Response>((resolve) => { finishFirstRefresh = resolve })
+        const existingModel = { provider: 'CPA', modelId: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', reasoning: true }
+        const refreshedModel = narrow
+            ? { ...existingModel, thinkingLevelMap: { high: null } }
+            : { ...existingModel, reasoning: false }
+        const newModel = { provider: 'CPA', modelId: 'gpt-6.3-astra' }
+        const basePath = '/api/sessions/composer-test/omp-models'
+        const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>()
+            .mockResolvedValueOnce(Response.json({ success: true, availableModels: [existingModel] }))
+            .mockReturnValueOnce(firstRefresh)
+            .mockResolvedValueOnce(Response.json({ success: true, availableModels: [refreshedModel, newModel] }))
+        vi.stubGlobal('fetch', fetchMock)
+        const api = new ApiClient('test-token')
+        const queryClient = new QueryClient()
+        const onModelChange = vi.fn()
+        const onEffortChange = vi.fn()
+        function OmpComposer() {
+            const models = usePiModels({ api, sessionId: 'composer-test', flavor: 'omp', enabled: true })
+            return (
+                <HappyComposer
+                    sessionId="composer-test"
+                    disabled={false}
+                    agentFlavor="omp"
+                    model={existingModel.modelId}
+                    effort="high"
+                    piSelectedModel={existingModel}
+                    piModels={models.availableModels}
+                    permissionMode="default"
+                    onModelChange={onModelChange}
+                    onEffortChange={onEffortChange}
+                    onRefreshModels={models.refreshModels}
+                    isRefreshingModels={models.isRefreshing}
+                    modelRefreshError={models.refreshError}
+                />
+            )
+        }
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider><OmpComposer /></I18nProvider>
+            </QueryClientProvider>
+        )
+        try {
+            const open = await screen.findByRole('button', { name: narrow ? 'Settings' : 'GPT-6.2 Sol' })
+            fireEvent.click(open)
+            expect(await screen.findAllByRole('button', { name: 'GPT-6.2 Sol' })).not.toHaveLength(0)
+            const refresh = () => screen.getByRole('button', { name: 'Refresh model list' })
+            fireEvent.click(refresh())
+            const pending = await screen.findByRole('button', { name: 'Refreshing models…' })
+            expect(pending).toBeDisabled()
+            fireEvent.click(pending)
+            expect(fetchMock).toHaveBeenCalledTimes(2)
+            await act(async () => {
+                finishFirstRefresh(Response.json({ success: false, error: 'Model provider is unavailable' }, { status: 503 }))
+            })
+            expect(await screen.findByRole('alert')).toHaveTextContent('Model provider is unavailable')
+            expect(screen.getAllByRole('button', { name: 'GPT-6.2 Sol' })[0]).not.toBeDisabled()
+            fireEvent.click(refresh())
+            expect(await screen.findByRole('button', { name: 'gpt-6.3-astra' })).toBeEnabled()
+            expect(screen.queryByRole('alert')).toBeNull()
+            expect(screen.getAllByRole('button', { name: 'GPT-6.2 Sol' })[0]).toBeEnabled()
+            expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+                [basePath, 'GET'],
+                [`${basePath}/refresh`, 'POST'],
+                [`${basePath}/refresh`, 'POST'],
+            ])
+            expect(onModelChange).not.toHaveBeenCalled()
+            expect(onEffortChange).not.toHaveBeenCalled()
+            expect(runtime.sentIntents).toEqual([])
+            expect(screen.getByRole('textbox')).toHaveTextContent('Keep this draft')
+        } finally {
+            cleanup()
+            queryClient.clear()
+            runtime.snapshot.composer.text = ''
+        }
+    })
+
+    it('reconciles Oh My Pi effort only after an actual provider or model switch', () => {
+        const initial = { provider: 'CPA', modelId: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', reasoning: true }
+        const alternative = { ...initial, provider: 'other', name: 'Other GPT-6.2 Sol', reasoning: false }
+        const onModelChange = vi.fn()
+        const onEffortChange = vi.fn()
+        const composer = (selected: PiModelSummary, catalog: PiModelSummary[]) => (
+            <I18nProvider>
+                <HappyComposer
+                    sessionId="composer-test"
+                    disabled={false}
+                    agentFlavor="omp"
+                    model={selected.modelId}
+                    effort="high"
+                    piSelectedModel={selected}
+                    piModels={catalog}
+                    onModelChange={onModelChange}
+                    onEffortChange={onEffortChange}
+                />
+            </I18nProvider>
+        )
+        const { rerender } = render(composer(initial, [initial, alternative]))
+        rerender(composer(initial, [alternative]))
+        rerender(composer(initial, [{ ...initial, reasoning: false }, alternative]))
+        expect(onModelChange).not.toHaveBeenCalled()
+        expect(onEffortChange).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole('button', { name: 'GPT-6.2 Sol' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Other GPT-6.2 Sol' }))
+        expect(onModelChange).toHaveBeenCalledExactlyOnceWith({ provider: 'other', modelId: initial.modelId })
+        rerender(composer(alternative, [initial]))
+        expect(onEffortChange).not.toHaveBeenCalled()
+        rerender(composer(alternative, [initial, alternative]))
+        expect(onEffortChange).toHaveBeenCalledExactlyOnceWith(null)
+        rerender(composer(alternative, [initial, { ...alternative }]))
+        expect(onEffortChange).toHaveBeenCalledTimes(1)
     })
 
     it('keeps the gear reachable on narrow viewports even when the toolbar layout hides it', () => {
@@ -658,6 +791,21 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(runtime.cancelRun).not.toHaveBeenCalled()
     })
 
+    it('disables Stop and Escape for an offline OpenCode session with a retained question', () => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        renderComposer('opencode', {
+            active: false,
+            allowSendWhenInactive: true,
+            agentState: { requests: { question: { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 } } }
+        })
+
+        const stop = screen.getByRole('button', { name: 'Abort' })
+        expect(stop).toBeDisabled()
+        fireEvent.click(stop)
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+        expect(runtime.cancelRun).not.toHaveBeenCalled()
+    })
+
     it('keeps settings and input focus during IME Escape', () => {
         localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
         runtime.snapshot.thread.isRunning = true
@@ -673,4 +821,15 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.queryByText('Permission Mode')).toBeNull()
     })
 
+})
+
+it('lets the user stop an OpenCode session that is waiting on an autonomous question', () => {
+    renderComposer('opencode', {
+        agentState: { requests: { question: { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 } } }
+    })
+
+    const stop = screen.getByRole('button', { name: 'Abort' }) as HTMLButtonElement
+    expect(stop.disabled).toBe(false)
+    fireEvent.click(stop)
+    expect(runtime.cancelRun).toHaveBeenCalledOnce()
 })

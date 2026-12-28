@@ -42,6 +42,34 @@ const isCacheable = (value: { success: boolean; commands?: unknown[] }) =>
     value.success === true && Array.isArray(value.commands)
 
 describe('SessionEnumerationCache', () => {
+    it('awaits one explicit refresh and prevents an older fetch from overwriting it', async () => {
+        const h = createHarness()
+        await h.cache.get('s1|omp', immediateFetch(h, () => okCommands(1)), isCacheable)
+        h.clock.now += 31_000
+        await h.cache.get('s1|omp', deferredFetch(h, okCommands(2)), isCacheable)
+        const refreshed = h.cache.refresh('s1|omp', deferredFetch(h, okCommands(3)), isCacheable)
+        const duplicate = h.cache.refresh('s1|omp', deferredFetch(h, okCommands(4)), isCacheable)
+        expect(h.fetches).toHaveLength(3)
+        expect(await h.cache.get('s1|omp', immediateFetch(h, () => okCommands(5)), isCacheable)).toEqual(okCommands(1))
+        h.fetches[2].resolve()
+        expect(await refreshed).toEqual(okCommands(3))
+        expect(await duplicate).toEqual(okCommands(3))
+        h.fetches[1].resolve()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(await h.cache.get('s1|omp', immediateFetch(h, () => okCommands(6)), isCacheable)).toEqual(okCommands(3))
+    })
+
+    it('retains the last good value after a failed explicit refresh and permits retry', async () => {
+        const h = createHarness()
+        await h.cache.get('s1|omp', immediateFetch(h, () => okCommands(1)), isCacheable)
+        await expect(h.cache.refresh('s1|omp', async () => { throw new Error('offline') }, isCacheable)).rejects.toThrow('offline')
+        expect(await h.cache.get('s1|omp', immediateFetch(h, () => okCommands(2)), isCacheable)).toEqual(okCommands(1))
+        const failure = { success: false }
+        expect(await h.cache.refresh('s1|omp', async () => failure, isCacheable)).toEqual(failure)
+        expect(await h.cache.get('s1|omp', immediateFetch(h, () => okCommands(3)), isCacheable)).toEqual(okCommands(1))
+        expect(await h.cache.refresh('s1|omp', immediateFetch(h, () => okCommands(4)), isCacheable)).toEqual(okCommands(4))
+    })
+
     it('shares one in-flight fetch across concurrent cold callers (single-flight)', async () => {
         const h = createHarness()
         const first = h.cache.get('s1|claude', deferredFetch(h, okCommands(1)), isCacheable)

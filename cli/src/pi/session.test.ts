@@ -307,3 +307,16 @@ describe('PiSession native runtime reconciliation', () => {
         expect(session.currentProvider).toBe('new-provider');
     });
 });
+
+
+describe('PiSession model refresh mutation lease', () => {
+    it('rejects a refresh immediately while another mutation holds the lease and permits retry', async () => {
+        const session = createMockSession();
+        const release = await session.acquireRuntimeMutation();
+        const refresh = vi.fn(async () => 'fresh');
+        await expect(session.runRuntimeMutation(refresh, { wait: false })).rejects.toThrow('changing');
+        expect(refresh).not.toHaveBeenCalled();
+        release();
+        expect(await session.runRuntimeMutation(refresh, { wait: false })).toBe('fresh');
+    });
+})

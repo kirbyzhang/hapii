@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SyncEngine } from './syncEngine'
@@ -18,8 +18,20 @@ import type { RpcGateway } from './rpcGateway'
 describe('SyncEngine model-list cache', () => {
     interface Harness {
         engine: SyncEngine
+        store: Store
         rpcCalls: number[]
     }
+
+    const live: Harness[] = []
+    afterEach(() => {
+        // stop() before close: SyncEngine's 5s inactivity tick otherwise
+        // outlives the store and throws "Cannot use a closed database"
+        // between tests (tiann/hapi#2970).
+        for (const harness of live.splice(0)) {
+            harness.engine.stop()
+            harness.store.close()
+        }
+    })
 
     function makeEngine(): Harness {
         const store = new Store(':memory:')
@@ -51,8 +63,51 @@ describe('SyncEngine model-list cache', () => {
             availableModels: [],
             currentModelId: null
         }) as never as RpcGateway['listPiModelsForSession']
-        return { engine, rpcCalls }
+        const harness = { engine, store, rpcCalls }
+        live.push(harness)
+        return harness
     }
+
+    it('refreshes an active OMP catalog once and replaces the session cache without changing configuration', async () => {
+        const { engine } = makeEngine()
+        const { rpcGateway } = engine as unknown as { rpcGateway: RpcGateway }
+        const session = { id: 'session-1', namespace: 'default', active: true, model: 'gpt-6.1-sol', effort: 'high', metadata: { flavor: 'omp' } }
+        engine.getSession = (() => session) as unknown as typeof engine.getSession
+        const initial = { success: true, availableModels: [{ provider: 'CPA', modelId: 'gpt-6.1-sol' }], currentModelId: 'gpt-6.1-sol' }
+        rpcGateway.listPiModelsForSession = async () => initial
+        expect(await engine.listPiModelsForSession('session-1', 'omp')).toEqual(initial)
+        let refreshes = 0
+        let complete!: (result: typeof initial) => void
+        rpcGateway.refreshOmpModelsForSession = async () => { refreshes++; return await new Promise(resolve => { complete = resolve }) }
+        const first = engine.refreshOmpModelsForSession('session-1')
+        const second = engine.refreshOmpModelsForSession('session-1')
+        expect(refreshes).toBe(1)
+        const updated = { ...initial, availableModels: [...initial.availableModels, { provider: 'CPA', modelId: 'gpt-6.3-astra' }] }
+        complete(updated)
+        expect(await first).toEqual(updated)
+        expect(await second).toEqual(updated)
+        expect(await engine.listPiModelsForSession('session-1', 'omp')).toEqual(updated)
+        expect(session.model).toBe('gpt-6.1-sol')
+        expect(session.effort).toBe('high')
+    })
+
+    it('keeps the previous OMP catalog when an explicit refresh fails', async () => {
+        const { engine } = makeEngine()
+        engine.getSession = (() => ({ active: true, metadata: { flavor: 'omp' } })) as unknown as typeof engine.getSession
+        const { rpcGateway } = engine as unknown as { rpcGateway: RpcGateway }
+        const old = await engine.listPiModelsForSession('session-1', 'omp')
+        rpcGateway.refreshOmpModelsForSession = async () => ({ success: false, error: 'Refresh unavailable' })
+        expect(await engine.refreshOmpModelsForSession('session-1')).toEqual({ success: false, error: 'Refresh unavailable' })
+        expect(await engine.listPiModelsForSession('session-1', 'omp')).toEqual(old)
+    })
+
+    it('does not refresh Pi or inactive sessions', async () => {
+        const { engine } = makeEngine()
+        engine.getSession = (() => ({ active: true, metadata: { flavor: 'pi' } })) as unknown as typeof engine.getSession
+        expect((await engine.refreshOmpModelsForSession('session-1')).success).toBe(false)
+        engine.getSession = (() => ({ active: false, metadata: { flavor: 'omp' } })) as unknown as typeof engine.getSession
+        expect((await engine.refreshOmpModelsForSession('session-1')).success).toBe(false)
+    })
 
     it('serves repeated machine model-list fetches with a single RPC', async () => {
         const { engine, rpcCalls } = makeEngine()
@@ -167,7 +222,11 @@ describe('SyncEngine model-list cache', () => {
     it('caches session-scope pi model lists independently of machines', async () => {
         const { engine, rpcCalls } = makeEngine()
 
+        const { rpcGateway } = engine as unknown as { rpcGateway: RpcGateway }
+        rpcGateway.listPiModelsForMachine = async () => ({ success: true, availableModels: [{ provider: 'machine', modelId: 'machine-only' }] })
+        await engine.listPiModelsForMachine('session-1')
         const first = await engine.listPiModelsForSession('session-1')
+        expect(first.availableModels).toEqual([])
         const second = await engine.listPiModelsForSession('session-1')
 
         expect(first.success).toBe(true)

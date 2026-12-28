@@ -4,6 +4,7 @@ import type { ApiClient } from '@/api/client'
 import type { SessionsResponse, SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import { mergeSessionSummarySnapshot } from '@/lib/sessionSnapshot'
+import { applySessionMembership, readSessionList } from '@/lib/sessionListRead'
 import { reconcileAttachedJobsFromCache } from './reconcileAttachedJobs'
 
 export type UseSessionsOptions = {
@@ -23,25 +24,23 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
             if (!api) {
                 throw new Error('API unavailable')
             }
-            const response = await api.getSessions()
-            // SSE may have delivered newer input while this GET was in flight.
-            // Retain its monotonic ordering clock, not deleted rows or stale data.
+            const { response, events } = await readSessionList(queryClient, () => api.getSessions())
             const current = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
             const cached = new Map(current?.sessions.map(s => [s.id, s]))
             let needsRefetch = false
-            const result: SessionsResponse = {
-                ...response,
-                sessions: response.sessions.map(session => {
-                    const merged = mergeSessionSummarySnapshot(cached.get(session.id), session)
-                    needsRefetch ||= merged.needsRefetch
-                    return merged.summary
-                }).sort(compareSessionSummaries)
+            const reconcile = (prior: SessionSummary | undefined, incoming: SessionSummary) => {
+                const merged = mergeSessionSummarySnapshot(prior, incoming)
+                needsRefetch ||= merged.needsRefetch
+                return merged.summary
             }
+            const fetched = response.sessions.map(session => reconcile(cached.get(session.id), session))
+            const sessions = applySessionMembership(queryClient, fetched, cached, events, reconcile)
+            sessions.sort(compareSessionSummaries)
             if (needsRefetch) {
                 // Let this GET settle before recovering a crossed SSE/REST snapshot.
                 setTimeout(() => { void queryClient.invalidateQueries({ queryKey: queryKeys.sessions }) }, 0)
             }
-            return reconcileAttachedJobsFromCache(result, current)
+            return reconcileAttachedJobsFromCache({ ...response, sessions }, current)
         },
         enabled: Boolean(api) && (options.enabled ?? true),
     })

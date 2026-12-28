@@ -1,3 +1,5 @@
+import { parseOmpGoal } from './ompGoal';
+
 /**
  * Pi built-in commands that exist in the pi TUI but cannot run through HAPI
  * (pi only runs as `pi --mode rpc` with piped stdio; these commands need the
@@ -31,6 +33,7 @@ export const PI_TERMINAL_ONLY_COMMANDS = [
 export type PiTerminalOnlyCommand = (typeof PI_TERMINAL_ONLY_COMMANDS)[number];
 
 export type PiSpecialCommand =
+    | ReturnType<typeof parseOmpGoal>
     | { type: 'compact'; instructions?: string }
     | { type: 'session' }
     | { type: 'model'; modelId?: string }
@@ -58,7 +61,7 @@ export function parseLeadingSlashName(message: string): string | null {
  * extension commands, /skill:name, prompt templates, and plain prose starting
  * with `/`), so those keep flowing through the normal prompt path.
  */
-export function parsePiSpecialCommand(message: string): PiSpecialCommand | null {
+export function parsePiSpecialCommand(message: string, backend: 'pi' | 'omp' = 'pi'): PiSpecialCommand | null {
     const trimmed = message.trim();
     if (!trimmed.startsWith('/')) return null;
     // Pi commands are case-insensitive in the TUI; match on the lowercased
@@ -70,6 +73,8 @@ export function parsePiSpecialCommand(message: string): PiSpecialCommand | null 
     const name = nameMatch[0].slice(1);
     const args = trimmed.slice(nameMatch[0].length).trim();
     switch (name) {
+        case 'goal':
+            return backend === 'omp' ? parseOmpGoal(args) : null;
         case 'compact':
             return { type: 'compact', ...(args ? { instructions: args } : {}) };
         case 'session':

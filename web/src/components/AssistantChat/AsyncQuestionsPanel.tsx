@@ -2,9 +2,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { AgentState } from '@/types/api'
 import type { ChatToolCall } from '@/chat/types'
+import { applyCodexQuestionSubmission, getCodexQuestionSubmission, isHiddenCodexQuestionSubmission, useCodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
+import { RequestUserInputView } from '@/components/ToolCard/views/RequestUserInputView'
 import { RequestUserInputFooter } from '@/components/ToolCard/RequestUserInputFooter'
 import { isDedicatedRequestUserInput, parseRequestUserInputInput, shouldShowInQuestionsPanel } from '@/components/ToolCard/requestUserInput'
 import { getChatPendingRequestEntries } from '@/lib/pendingRequests'
+import { focusQuestionAnswer } from '@/lib/focusQuestionAnswer'
 import { useTranslation } from '@/lib/use-translation'
 
 /** Read current requests independently of transcript pagination. */
@@ -17,9 +20,11 @@ export function AsyncQuestionsPanel(props: {
     onRefresh: () => void
     targetRequestId?: string
     targetVersion?: number
+    focusAnswer?: boolean
     onTargetConsumed?: () => void
 }) {
     const { t } = useTranslation()
+    const { submissions } = useCodexQuestionSubmission(props.sessionId)
     const [expansion, setExpansion] = useState<{ open: boolean; requestKey: string | null }>()
     const [highlightedRequestId, setHighlightedRequestId] = useState<string | null>(null)
     const contentId = useId()
@@ -27,10 +32,14 @@ export function AsyncQuestionsPanel(props: {
     const highlightTimerRef = useRef<number | null>(null)
     const requests = getChatPendingRequestEntries({ requests: props.requests }, props.lastUserMessageAt)
         .filter(([, request]) => shouldShowInQuestionsPanel(request.tool, request.arguments))
-        .sort(([aId, a], [bId, b]) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || aId.localeCompare(bId))
-    const requestIds = requests.map(([id]) => id).join('\u0000')
-    const latestDedicatedRequest = requests.filter(([, request]) => isDedicatedRequestUserInput(request.tool, request.arguments)).at(-1)
-    const dedicatedRequestKey = latestDedicatedRequest ? `${props.sessionId}:${latestDedicatedRequest[0]}` : null
+        .map(([id, request]) => ({ id, request, submission: getCodexQuestionSubmission(submissions, id, request.instanceId) }))
+        .filter(({ submission }) => !isHiddenCodexQuestionSubmission(submission?.status))
+        .sort((a, b) => (a.request.createdAt ?? 0) - (b.request.createdAt ?? 0) || a.id.localeCompare(b.id))
+    const pendingCount = requests.filter(({ submission }) => !submission).length
+    const title = t(pendingCount ? 'chat.asyncQuestions.title' : 'tool.answerSentWaiting')
+    const requestIds = requests.map(({ id }) => id).join('\u0000')
+    const latestDedicatedRequest = requests.filter(({ request }) => isDedicatedRequestUserInput(request.tool, request.arguments)).at(-1)
+    const dedicatedRequestKey = latestDedicatedRequest ? `${props.sessionId}:${latestDedicatedRequest.id}` : null
     const expanded = expansion?.requestKey === dedicatedRequestKey ? expansion.open : dedicatedRequestKey !== null
 
     useEffect(() => () => {
@@ -41,15 +50,25 @@ export function AsyncQuestionsPanel(props: {
 
     useEffect(() => {
         const targetRequestId = props.targetRequestId
-        if (!targetRequestId || !requests.some(([id]) => id === targetRequestId)) return
-        setExpansion({ open: true, requestKey: dedicatedRequestKey })
+        if (!targetRequestId || !requests.some(({ id }) => id === targetRequestId)) return
+        if (!expanded) {
+            setExpansion({ open: true, requestKey: dedicatedRequestKey })
+            return
+        }
         setHighlightedRequestId(targetRequestId)
         const openTimer = window.setTimeout(() => {
             const target = requestRefs.current.get(targetRequestId)
             if (!target) return
             target.open = true
-            target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-            target.focus({ preventScroll: true })
+            if (props.focusAnswer) {
+                const answer = focusQuestionAnswer(target, targetRequestId)
+                if (!answer) target.focus({ preventScroll: true })
+                const scrollTarget = answer ?? target
+                scrollTarget.scrollIntoView?.({ block: 'center' })
+            } else {
+                target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+                target.focus({ preventScroll: true })
+            }
             props.onTargetConsumed?.()
         }, 0)
         if (highlightTimerRef.current !== null) {
@@ -62,12 +81,12 @@ export function AsyncQuestionsPanel(props: {
         return () => {
             window.clearTimeout(openTimer)
         }
-    }, [props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds, dedicatedRequestKey])
+    }, [expanded, dedicatedRequestKey, props.focusAnswer, props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds])
 
     if (requests.length === 0) return null
 
     return (
-        <section className="mx-auto mb-2 w-full max-w-content rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]" aria-label={t('chat.asyncQuestions.title')}>
+        <section className="mx-auto mb-2 w-full max-w-content rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]" aria-label={title}>
             <button
                 type="button"
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
@@ -76,13 +95,17 @@ export function AsyncQuestionsPanel(props: {
                 onClick={() => setExpansion({ open: !expanded, requestKey: dedicatedRequestKey })}
             >
                 <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-                <span className="min-w-0 flex-1 font-medium">{t('chat.asyncQuestions.title')}</span>
-                <span className="rounded-full bg-[var(--app-subtle-bg)] px-2 text-xs tabular-nums">{requests.length}</span>
+                <span className="min-w-0 flex-1 font-medium">{title}</span>
+                {pendingCount > 0 ? (
+                    <span className="rounded-full bg-[var(--app-subtle-bg)] px-2 text-xs tabular-nums">{pendingCount}</span>
+                ) : null}
             </button>
             {/* Keep forms mounted so collapsing never discards a draft. */}
             <div id={contentId} hidden={!expanded} className="max-h-[35dvh] overflow-y-auto overscroll-contain px-3 pb-3">
-                {!latestDedicatedRequest ? <p className="text-xs text-[var(--app-hint)]">{t('chat.asyncQuestions.hint')}</p> : null}
-                {requests.map(([id, request]) => {
+                {pendingCount > 0 && !latestDedicatedRequest ? (
+                    <p className="text-xs text-[var(--app-hint)]">{t('chat.asyncQuestions.hint')}</p>
+                ) : null}
+                {requests.map(({ id, request, submission }) => {
                     const tool: ChatToolCall = {
                         id,
                         name: request.tool,
@@ -95,7 +118,7 @@ export function AsyncQuestionsPanel(props: {
                         execCompletedAt: null,
                         description: null,
                         // Replies must use the request key, not the correlated toolCallId.
-                        permission: { id, status: 'pending' }
+                        permission: { id, status: 'pending', instanceId: request.instanceId }
                     }
                     return (
                         <details
@@ -114,13 +137,26 @@ export function AsyncQuestionsPanel(props: {
                             <summary className="cursor-pointer break-words text-sm font-medium">
                                 {parseRequestUserInputInput(request.arguments).questions.map((question) => question.question).filter(Boolean).join(' · ') || t('tool.question')}
                             </summary>
-                            <RequestUserInputFooter
-                                api={props.api}
-                                sessionId={props.sessionId}
-                                tool={tool}
-                                disabled={props.disabled}
-                                onDone={props.onRefresh}
-                            />
+                            {submission?.status === 'answered' ? (
+                                <div className="mt-2 space-y-2">
+                                    <p role="status" className="text-xs text-[var(--app-hint)]">{t('tool.answerSentWaiting')}</p>
+                                    <RequestUserInputView
+                                        block={{
+                                            kind: 'tool-call', id, localId: null, createdAt: tool.createdAt,
+                                            tool: applyCodexQuestionSubmission(tool, submission), children: []
+                                        }}
+                                        metadata={null}
+                                    />
+                                </div>
+                            ) : (
+                                <RequestUserInputFooter
+                                    api={props.api}
+                                    sessionId={props.sessionId}
+                                    tool={tool}
+                                    disabled={props.disabled}
+                                    onDone={props.onRefresh}
+                                />
+                            )}
                         </details>
                     )
                 })}

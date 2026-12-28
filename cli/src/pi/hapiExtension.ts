@@ -45,13 +45,15 @@ const PEER_TOOL_NAMES = Object.freeze({
     inspect: 'mcp__hapi__inspect_peer',
     ping: 'mcp__hapi__ping_peer',
     spawn: 'mcp__hapi__spawn_peer',
-    list: 'mcp__hapi__list_peers'
+    list: 'mcp__hapi__list_peers',
+    search: 'mcp__hapi__search_peers'
 });
 const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
     [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?'
 });
+const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
 const TITLE_INSTRUCTION = [
     '',
@@ -66,6 +68,47 @@ const SESSION_CITATION_INSTRUCTION = ${JSON.stringify(SESSION_CITATION_INSTRUCTI
 const SESSION_CITATION_DISABLED_INSTRUCTION = ${JSON.stringify(SESSION_CITATION_DISABLED_STEER)};
 
 export default function hapiPiExtension(pi) {
+    // OMP has no native RPC for refreshing its model registry. This channel
+    // accepts one fixed control operation from the parent, never chat input.
+    if (process.env.HAPI_OMP_MODEL_REFRESH === '1' && typeof process.send === 'function') {
+        let modelContext = null;
+        let refreshing = false;
+        const sendRefreshFrame = function (frame) {
+            if (process.connected) process.send(frame, function () {});
+        };
+        pi.on('session_start', function (_event, ctx) {
+            modelContext = ctx;
+            if (ctx.modelRegistry && typeof ctx.modelRegistry.refresh === 'function') {
+                sendRefreshFrame({ type: 'hapi:omp:model-refresh-ready' });
+            }
+        });
+        process.on('message', async function (frame) {
+            if (!frame || frame.type !== 'hapi:omp:refresh-models'
+                || typeof frame.id !== 'string' || frame.id.length > 128) return;
+            const result = { type: 'hapi:omp:model-refresh-result', id: frame.id };
+            if (refreshing || !modelContext || !modelContext.modelRegistry) {
+                sendRefreshFrame({ ...result, success: false, error: 'Oh My Pi model registry is not ready to refresh.' });
+                return;
+            }
+            refreshing = true;
+            try {
+                if (typeof modelContext.modelRegistry.getDiscoveryFailures !== 'function') {
+                    throw new Error('This Oh My Pi version does not support model list refresh. Update Oh My Pi and reopen the session.');
+                }
+                await modelContext.modelRegistry.refresh('online', { keepSuppressedSelectors: true });
+                // OMP can resolve refresh() after falling back to cached models.
+                // A failed required provider must not look like a fresh catalog.
+                if (modelContext.modelRegistry.getDiscoveryFailures({ runtimeOnly: false }).some(function (failure) { return !failure.optional; })) {
+                    throw new Error('A model provider could not be refreshed. The previous model list has been kept; try again.');
+                }
+                sendRefreshFrame({ ...result, success: true });
+            } catch (error) {
+                sendRefreshFrame({ ...result, success: false, error: error && error.message ? error.message : 'Oh My Pi model refresh failed.' });
+            } finally {
+                refreshing = false;
+            }
+        });
+    }
     const peerToolsDisabled = ['true', '1', 'yes'].includes(
         String(process.env.HAPI_DISABLE_PEER_TOOLS || '').toLowerCase()
     );
@@ -273,6 +316,23 @@ export default function hapiPiExtension(pi) {
         });
 
         piInstance.registerTool({
+            name: PEER_TOOL_NAMES.search,
+            label: 'Search Peer Sessions',
+            description: SEARCH_PEERS_TOOL_DESCRIPTION,
+            parameters: Type.Object({
+                query: Type.String({
+                    minLength: 1,
+                    maxLength: 256,
+                    description: 'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id (max 256 characters; matches MCP search_peers).'
+                }),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: 'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.' }))
+            }),
+            async execute(_toolCallId, params, third, _fourth, fifth) {
+                return await executePeerTool('search_peers', params, extractSignal(third, fifth));
+            }
+        });
+
+        piInstance.registerTool({
             name: PEER_TOOL_NAMES.spawn,
             label: 'Spawn Peer Session',
             description: ${JSON.stringify(SPAWN_PEER_TOOL_DESCRIPTION)},
@@ -406,7 +466,9 @@ export function materializePiExtension(targetDir?: string): Promise<string> {
 export function materializeOmpConfig(): Promise<string> {
     // A new HAPI session always starts a fresh native session. Explicit resume
     // is handled by the separate --resume argument.
-    return materializePiRuntimeFile('hapi-omp.yaml', 'autoResume: false\n');
+    // OMP only schedules autonomous goal turns in interactive mode by default.
+    // Opt in for this RPC host without writing the user's config.
+    return materializePiRuntimeFile('hapi-omp.yaml', 'autoResume: false\ngoal:\n  continuationModes: [interactive, rpc]\n');
 }
 
 async function materializePiRuntimeFile(filename: string, content: string, targetDir?: string): Promise<string> {

@@ -24,7 +24,7 @@ export type OmpQuestionForm = {
 };
 
 type Control = { element: Element; fieldset: Element | undefined; caption: string };
-type Choice = { label: string; value: string; checked: boolean; disabled: boolean };
+type Choice = { label: string; plainLabel?: string; value: string; checked: boolean; disabled: boolean };
 type Field = {
     name: string;
     question: Question;
@@ -42,7 +42,7 @@ const NOTE_PREFIX = 'user_note: ';
 const CONTROL_TAGS = new Set(['input', 'textarea', 'select']);
 const ALLOWED_TAGS = new Set([
     'form', 'fieldset', 'legend', 'label', 'input', 'textarea', 'select', 'option', 'optgroup', 'button',
-    'div', 'p', 'span', 'strong', 'b', 'em', 'i', 'small', 'code', 'pre', 'kbd', 'samp', 'mark',
+    'div', 'p', 'span', 'strong', 'b', 'em', 'i', 'small', 'code', 'pre', 'kbd', 'samp', 'mark', 'a',
     'br', 'hr', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'section', 'article', 'header', 'footer',
     'table', 'thead', 'tbody', 'tr', 'th', 'td', 'caption', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
 ]);
@@ -65,13 +65,33 @@ function typeOf(node: Element): string {
     return node.tagName === 'input' ? (attr(node, 'type') ?? 'text').toLowerCase() : node.tagName;
 }
 
-function textContent(el: Element, skipControls = false): string {
-    return el.childNodes.map((child) => {
+/** Links are projected into plain question text, never rendered as native HTML. */
+function safeHttpUrl(href: string | undefined): string | null {
+    if (!href || href.length > MAX_TEXT || /[\p{Cc}\p{Bidi_Control}]/u.test(href)) return null;
+    try {
+        const url = new URL(href);
+        return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+            ? url.href : null;
+    } catch { return null; }
+}
+
+function safeLinkHref(element: Element): string | null {
+    return safeHttpUrl(attr(element, 'href'));
+}
+
+function linkDescription(element: Element, label: string): string {
+    const href = element.tagName === 'a' ? safeLinkHref(element) : null;
+    return href && safeHttpUrl(displayText(label)) !== href ? ` (${href})` : '';
+}
+
+function textContent(el: Element, skipControls = false, includeLinks = true): string {
+    const text = el.childNodes.map((child) => {
         if (child.nodeName === '#text' && 'value' in child) return child.value;
         if (!isElement(child)) return '';
         if (skipControls && CONTROL_TAGS.has(child.tagName)) return '';
-        return child.tagName === 'br' ? '\n' : textContent(child, skipControls);
+        return child.tagName === 'br' ? '\n' : textContent(child, skipControls, includeLinks);
     }).join('');
+    return includeLinks ? text + linkDescription(el, text) : text;
 }
 
 function displayText(text: string): string {
@@ -86,7 +106,7 @@ function collectElements(form: Element): Element[] | null {
         if (result.length >= MAX_ELEMENTS || !ALLOWED_TAGS.has(element.tagName)
             || element.namespaceURI !== 'http://www.w3.org/1999/xhtml'
             || element.attrs.some(({ name, namespace }) => namespace || name.startsWith('on')
-                || UNSUPPORTED_ATTRIBUTES.has(name))
+                || (UNSUPPORTED_ATTRIBUTES.has(name) && !(name === 'href' && element.tagName === 'a' && safeLinkHref(element))))
             || (element.tagName === 'fieldset' || element.tagName === 'optgroup') && attr(element, 'disabled') !== undefined) {
             return null;
         }
@@ -116,6 +136,7 @@ function collectControls(form: Element, labels: ReadonlySet<Element>): { control
         for (const nested of child.childNodes) {
             walk(nested, child.tagName === 'fieldset' ? child : fieldset, quiet);
         }
+        if (!quiet && child.tagName === 'a') text += linkDescription(child, textContent(child, false, false));
         if (!quiet && BLOCK_TAGS.has(child.tagName)) text += ' ';
     };
     walk(form);
@@ -185,7 +206,7 @@ function choiceField(name: string, question: Question, choices: Choice[], type: 
         || enabled.some(({ label }) => label.startsWith(NOTE_PREFIX))) return null;
     const multiple = (type === 'checkbox' || multiSelect) && choices.length > 1;
     const allowsOther = type !== 'select' && choices.length > 1
-        && !choices.some(({ label }) => /^other\b/iu.test(label) || label === OTHER);
+        && !choices.some(({ label, plainLabel = label }) => /^other\b/iu.test(plainLabel) || plainLabel === OTHER);
     const valueByLabel = new Map(enabled.map(({ label, value }) => [label, value]));
     const checked = enabled.filter((choice) => choice.checked);
     const selected = type === 'select' && !multiSelect && !choices.some((choice) => choice.checked)
@@ -260,9 +281,9 @@ export function parseOmpQuestionForm(html: string): OmpQuestionForm | null {
         }
         if (control && CONTROL_TAGS.has(control.tagName) && !labels.has(control)) labels.set(control, element);
     }
-    const labelOf = (element: Element) => {
+    const labelOf = (element: Element, includeLinks = true) => {
         const label = labels.get(element);
-        return displayText((label ? textContent(label, true) : undefined)
+        return displayText((label ? textContent(label, true, includeLinks) : undefined)
             || attr(element, 'aria-label') || attr(element, 'title') || '');
     };
     const { controls, tail } = collectControls(form, new Set(labels.values()));
@@ -320,6 +341,7 @@ export function parseOmpQuestionForm(html: string): OmpQuestionForm | null {
         } else if (choiceGroup) {
             field = choiceField(name, question, group.map(({ element: option }) => ({
                 label: labelOf(option) || displayText(attr(option, 'value') ?? name) || name,
+                plainLabel: labelOf(option, false) || displayText(attr(option, 'value') ?? name) || name,
                 value: attr(option, 'value') ?? 'on',
                 checked: attr(option, 'checked') !== undefined,
                 disabled: attr(option, 'disabled') !== undefined,

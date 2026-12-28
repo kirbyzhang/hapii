@@ -92,6 +92,58 @@ function claudeUserContent(blocks: unknown[], extra: Record<string, unknown> = {
 }
 
 describe('getLiveToolWork', () => {
+    it.each(['completed', 'failed', 'cancelled'])('settles legacy OMP %s progress that arrives after its tool result', state => {
+        const store = makeStore()
+        const session = makeSession(store, 'omp-late-' + state)
+        try {
+            store.messages.addMessage(session.id, toolCallContent('async-1', { status: 'in_progress' }))
+            store.messages.addMessage(session.id, toolCallResultContent('async-1', 'background job still running'))
+            store.messages.addMessage(session.id, toolCallContent('async-1', {
+                status: 'in_progress', progress: { details: { async: { state: 'running', jobId: 'job-1', type: 'bash' } } }
+            }))
+            expect(store.messages.getLiveToolWork(session.id, 'omp')).toBe(true)
+            store.messages.addMessage(session.id, toolCallContent('async-1', {
+                status: 'in_progress', progress: { details: { async: { state, jobId: 'job-1', type: 'bash' }, exitCode: 1 } }
+            }))
+            store.messages.addMessage(session.id, agentMessageContent('Final reply'))
+            expect(store.messages.getLiveToolWork(session.id, 'omp')).toBe(false)
+            // No scan or inference rewrites the legacy transcript.
+            const rows = store.messages.getMessages(session.id, 20)
+            expect(rows).toHaveLength(5)
+            expect(store.messages.getLiveToolWork(session.id, 'pi')).toBe(true)
+            expect(store.messages.getLiveToolWork(session.id, 'codex')).toBe(true)
+        } finally { store.close() }
+    })
+
+    it('keeps other OMP work open and never closes a newer running invocation', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'omp-other-open')
+        try {
+            store.messages.addMessage(session.id, toolCallContent('other', { status: 'in_progress' }))
+            store.messages.addMessage(session.id, toolCallContent('async-1', {
+                status: 'in_progress', progress: { details: { async: { state: 'completed', jobId: 'job-1', type: 'bash' } } }
+            }))
+            expect(store.messages.getLiveToolWork(session.id, 'omp')).toBe(true)
+            store.messages.addMessage(session.id, toolCallResultContent('other', 'done'))
+            expect(store.messages.getLiveToolWork(session.id, 'omp')).toBe(false)
+            store.messages.addMessage(session.id, toolCallContent('async-1', {
+                status: 'in_progress', progress: { details: { async: { state: 'running', jobId: 'job-2', type: 'bash' } } }
+            }))
+            expect(store.messages.getLiveToolWork(session.id, 'omp')).toBe(true)
+        } finally { store.close() }
+    })
+
+    it('does not infer OMP completion from an exit code or unsupported async state', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'omp-unknown-progress')
+        try {
+            store.messages.addMessage(session.id, toolCallContent('async-1', {
+                status: 'in_progress', progress: { details: { async: { state: 'unknown', jobId: 'job-1', type: 'bash' }, exitCode: 0 } }
+            }))
+            expect(store.messages.getLiveToolWork(session.id, 'omp')).toBe(true)
+        } finally { store.close() }
+    })
+
     it('reports open ACP tool calls until their result lands', () => {
         const store = makeStore()
         const session = makeSession(store, 'live-work-acp-open')
