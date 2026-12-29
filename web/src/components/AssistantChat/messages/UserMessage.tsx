@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { getForkWhileRunning } from '@hapi/protocol'
-import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
+import { useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import { MessageStatusIndicator } from '@/components/AssistantChat/messages/MessageStatusIndicator'
@@ -79,8 +79,9 @@ export function HappyUserMessage() {
     if (role !== 'user') return null
     if (isSystemNote) {
         return (
-            <MessagePrimitive.Root
+            <div
                 id={elementId}
+                data-message-id={messageId}
                 data-hapi-message-role="system-note"
                 className="happy-message scroll-mt-4 px-1"
             >
@@ -91,7 +92,7 @@ export function HappyUserMessage() {
                         <MessageTimestamp className="text-[10px]" />
                     </span>
                 </div>
-            </MessagePrimitive.Root>
+            </div>
         )
     }
     const canRetry = status === 'failed' && typeof localId === 'string' && Boolean(ctx.onRetryMessage)
@@ -137,8 +138,9 @@ export function HappyUserMessage() {
 
     if (isCliOutput) {
         return (
-            <MessagePrimitive.Root
+            <div
                 id={elementId}
+                data-message-id={messageId}
                 data-hapi-message-role="user"
                 data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
                 className="happy-message scroll-mt-4 px-1 min-w-0 max-w-full overflow-x-hidden"
@@ -147,7 +149,7 @@ export function HappyUserMessage() {
                     <CliOutputBlock text={cliText} />
                     <MessageActions align="end" copyText={cliText} messageElementId={elementId} />
                 </div>
-            </MessagePrimitive.Root>
+            </div>
         )
     }
 
@@ -165,8 +167,9 @@ export function HappyUserMessage() {
     const hasAttachments = attachments && attachments.length > 0
 
     return (
-        <MessagePrimitive.Root
+        <div
             id={elementId}
+            data-message-id={messageId}
             data-hapi-message-role="user"
             data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
             className="happy-message flex flex-col items-end scroll-mt-4"
@@ -256,6 +259,6 @@ export function HappyUserMessage() {
                     ? () => ctx.onRewindConversation!(localId)
                     : undefined}
             />
-        </MessagePrimitive.Root>
+        </div>
     )
 }

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type WheelEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { useWheelZoomRef } from '@/hooks/usePageZoomGuard'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useRouter } from '@tanstack/react-router'
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, MinusIcon, PlusIcon } from '@/components/icons'
@@ -184,11 +185,7 @@ export function ImagePreview(props: {
         updateScale((current) => clampImageScale(current + delta))
     }, [updateScale])
 
-    const handleWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
-        event.preventDefault()
-        const delta = event.deltaY < 0 ? IMAGE_SCALE_STEP : -IMAGE_SCALE_STEP
-        zoomBy(delta)
-    }, [zoomBy])
+    const wheelZoomRef = useWheelZoomRef(zoomBy, IMAGE_SCALE_STEP)
 
     const beginPinch = useCallback(() => {
         const pointers = Array.from(activePointersRef.current.values())
@@ -479,8 +476,7 @@ export function ImagePreview(props: {
                     </div>
                     <div
                         className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden active:cursor-grabbing"
-                        data-wheel-zoom
-                        onWheel={handleWheel}
+                        ref={wheelZoomRef}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}

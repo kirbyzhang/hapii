@@ -780,6 +780,14 @@ html:has(.chat-scroll-y) #root {
     overflow-anchor: none;
 }
 
+/* One assistant turn may contain dozens of tools. Give Chromium paint
+ * boundaries inside the turn too, without estimating heights or unmounting
+ * the targets used by history navigation, find and selection. */
+.happy-thread-messages > .happy-message.overflow-x-hidden,
+.happy-thread-messages .happy-tool-part {
+    contain: layout paint;
+}
+
 /* Keep the message selected from a session-content search result identifiable
  * until the in-chat search navigation is dismissed or another match is chosen. */
 .hapi-message-search-target {

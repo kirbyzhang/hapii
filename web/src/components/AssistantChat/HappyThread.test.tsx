@@ -313,24 +313,31 @@ describe('scroll anchor helpers', () => {
         for (const earlier of rows.slice(0, -1)) expect(earlier.getBoundingClientRect).not.toHaveBeenCalled()
     })
 
+    it('finds a distant row after a fast scroll without measuring the entire history', () => {
+        const { viewport, rows } = anchorRows(Array.from({ length: 800 }, (_, i) => {
+            const top = 96 + (i - 790) * 32
+            return [top, top + 24] as [number, number]
+        }))
+        expect(captureScrollAnchor(viewport, rows[5]!.id)).toEqual({ id: rows[790]!.id, topOffset: -4 })
+        const reads = rows.reduce((count, row) => count + vi.mocked(row.getBoundingClientRect).mock.calls.length, 0)
+        expect(reads).toBeLessThan(16)
+    })
+
     it.each([
         { bounds: [[80, 110], [120, 180]] as Array<[number, number]>, preferred: 1, expected: 0, offset: -20 },
         { bounds: [[60, 90], [100, 180]] as Array<[number, number]>, preferred: 0, expected: 1, offset: 0 }
     ])('falls back to the first visible row after crossing a message boundary ($preferred)', ({ bounds, preferred, expected, offset }) => {
-        const { viewport, rows, query } = anchorRows(bounds)
+        const { viewport, rows } = anchorRows(bounds)
         expect(captureScrollAnchor(viewport, rows[preferred]!.id)).toEqual({ id: rows[expected]!.id, topOffset: offset })
-        expect(query).toHaveBeenCalledTimes(1)
     })
 
-    it('uses the original scan when the viewport top is in a gap between rows', () => {
-        const { viewport, rows, query } = anchorRows([[60, 90], [120, 180]])
+    it('anchors the next message when the viewport top is in a gap between rows', () => {
+        const { viewport, rows } = anchorRows([[60, 90], [120, 180]])
         expect(captureScrollAnchor(viewport, rows[1]!.id)).toEqual({ id: rows[1]!.id, topOffset: 20 })
-        expect(query).toHaveBeenCalledTimes(1)
-        expect(rows[0]!.getBoundingClientRect).toHaveBeenCalledTimes(1)
     })
 
     it.each(['missing', 'detached', 'outside', 'nested'] as const)('ignores a preferred ID that is %s', (kind) => {
-        const { viewport, rows, query } = anchorRows([[80, 180]])
+        const { viewport, rows } = anchorRows([[80, 180]])
         let preferredId = 'missing-anchor-fixture'
         if (kind === 'detached') {
             const detached = document.createElement('div')
@@ -348,7 +355,6 @@ describe('scroll anchor helpers', () => {
             preferredId = nested.id
         }
         expect(captureScrollAnchor(viewport, preferredId)).toEqual({ id: rows[0]!.id, topOffset: -20 })
-        expect(query).toHaveBeenCalledTimes(1)
     })
 
     it.each([80, 100])('preserves the original intersection rule for a zero-height viewport and row top %s', (top) => {

@@ -106,10 +106,12 @@ export function LazyRainbowText(props: { text: string; inline?: boolean; preserv
     const text = props.text
     const ref = useRef<HTMLElement>(null)
     const [hasBeenVisible, setHasBeenVisible] = useState(false)
+    const hasSpecialWord = hasAnySpecialWord(text, RAINBOW_WORDS)
 
     useEffect(() => {
+        // Ordinary messages never change appearance on entering the viewport.
         const el = ref.current
-        if (!el) return
+        if (!hasSpecialWord || hasBeenVisible || !el) return
 
         const observer = new IntersectionObserver(
             ([entry]) => {
@@ -122,10 +124,7 @@ export function LazyRainbowText(props: { text: string; inline?: boolean; preserv
 
         observer.observe(el)
         return () => observer.disconnect()
-    }, [])
-
-    // Quick check: if no special words, just render markdown
-    const hasSpecialWord = hasAnySpecialWord(text, RAINBOW_WORDS)
+    }, [hasSpecialWord, hasBeenVisible, props.inline])
 
     const rainbowComponents = useMemo(() => ({
         p: ({ children }: { children?: React.ReactNode }) => (

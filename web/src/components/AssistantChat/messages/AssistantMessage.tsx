@@ -87,8 +87,9 @@ export function HappyAssistantMessage() {
         : 'px-1 min-w-0 max-w-full overflow-x-hidden'
 
     return (
-        <MessagePrimitive.Root
+        <div
             id={elementId}
+            data-message-id={messageId}
             data-hapi-message-role="assistant"
             data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
             className={`happy-message ${rootClass} scroll-mt-4`}
@@ -113,6 +114,6 @@ export function HappyAssistantMessage() {
                         ? () => ctx.onForkConversation!(historicalForkLocalId!)
                         : undefined}
             />
-        </MessagePrimitive.Root>
+        </div>
     )
 }

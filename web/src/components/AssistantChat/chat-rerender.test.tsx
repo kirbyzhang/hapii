@@ -106,7 +106,7 @@ function ThreadRows({ counts }: { counts: RenderCounts }) {
     )
 }
 
-function Harness({ blocks, counts }: { blocks: VisibleChatBlock[]; counts: RenderCounts }) {
+function Harness({ blocks, counts, syncing = false }: { blocks: VisibleChatBlock[]; counts: RenderCounts; syncing?: boolean }) {
     // SessionChat passes new handler instances on every live update.
     const liveCallbacks = {
         onRetryMessage: vi.fn(),
@@ -150,7 +150,7 @@ function Harness({ blocks, counts }: { blocks: VisibleChatBlock[]; counts: Rende
                     assistantForkPoints: forkPoints.current,
                     onShareTurn: stableCallbacks.onShareTurn,
                     hasMoreMessages: false,
-                    isSyncingTail: false,
+                    isSyncingTail: syncing,
                     isLoadingMoreMessages: false,
                     onNestedScrollFollowChange: noop,
                     loadOlderMessagesPreservingScroll: noopAsync,
@@ -229,6 +229,21 @@ describe('live transcript updates', () => {
             assistant('mb1:1', 'turn-3', secondAt + 1_000, 'Second reply'),
         ]
     }
+
+    it('does not re-render previous turns as a tail refresh starts and finishes', async () => {
+        const counts: RenderCounts = {}
+        const blocks = buildBlocks('Latest answer')
+        const tree = (syncing: boolean) => (
+            <I18nProvider><Harness blocks={blocks} counts={counts} syncing={syncing} /></I18nProvider>
+        )
+        const view = render(tree(false))
+        await act(async () => {})
+        expect(view.getByText('Latest answer')).toBeTruthy()
+        const before = { ...counts }
+        view.rerender(tree(true))
+        view.rerender(tree(false))
+        expect(counts).toEqual(before)
+    })
 
     it('re-renders only the row whose block changed', async () => {
         const counts: RenderCounts = {}

@@ -248,6 +248,25 @@ describe('mobile initial scroll settling', () => {
         expect(queryByRole('button', { name: /scroll to bottom/i })).toBeNull()
     })
 
+    it('keeps loaded history across fast bottom reversals and resumes sync once settled', () => {
+        const { viewport, onViewModeChange } = renderThread()
+        act(() => { vi.advanceTimersByTime(3_000) })
+        onViewModeChange.mockClear()
+        for (const top of [350, 702, 300, 702, 400]) {
+            viewport.scrollTop = top
+            fireEvent.scroll(viewport)
+            act(() => { vi.advanceTimersByTime(50) })
+        }
+        act(() => { vi.advanceTimersByTime(500) })
+        expect(onViewModeChange).not.toHaveBeenCalledWith('tail')
+        expect(onViewModeChange).toHaveBeenLastCalledWith('history')
+        viewport.scrollTop = 702
+        fireEvent.scroll(viewport)
+        act(() => { vi.advanceTimersByTime(500) })
+        expect(onViewModeChange).toHaveBeenLastCalledWith('tail')
+        expect(onViewModeChange.mock.calls.filter(([mode]) => mode === 'tail')).toHaveLength(1)
+    })
+
     it('uses the explicit tail transition when a send requests a forced scroll', () => {
         const onViewModeChange = vi.fn()
         const onJumpToTail = vi.fn()

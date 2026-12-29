@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import { useAuiState } from '@assistant-ui/react'
 import { getEventPresentation } from '@/chat/presentation'
 import type { AgentEvent } from '@/chat/types'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
@@ -124,7 +124,7 @@ export function HappySystemMessage() {
     const goal = goalMessage !== null ? parseGoalStatusMessage(goalMessage) : null
     if (goal && goalMessage !== null) {
         return (
-            <MessagePrimitive.Root id={getConversationMessageAnchorId(messageId)} className="scroll-mt-4 py-1">
+            <div id={getConversationMessageAnchorId(messageId)} data-message-id={messageId} className="scroll-mt-4 py-1">
                 <section aria-label={t('session.status.goal')} className="mx-auto max-w-[92%] rounded-[20px] bg-[var(--app-tool-card-bg)] p-3 text-left">
                     <div className="mb-2 flex items-center gap-2 text-sm font-medium text-[var(--app-fg)]">
                         <span>{t('session.status.goal')}</span>
@@ -136,15 +136,15 @@ export function HappySystemMessage() {
                         <CodeBlock code={goalMessage} language="json" />
                     </details>
                 </section>
-            </MessagePrimitive.Root>
+            </div>
         )
     }
 
     if (event?.type === 'message' && typeof event.customType === 'string' && event.customType && text) {
         return (
-            <MessagePrimitive.Root id={getConversationMessageAnchorId(messageId)} className="scroll-mt-4 py-1">
+            <div id={getConversationMessageAnchorId(messageId)} data-message-id={messageId} className="scroll-mt-4 py-1">
                 <CustomMessageCard label={event.customType} text={text} />
-            </MessagePrimitive.Root>
+            </div>
         )
     }
 
@@ -153,19 +153,20 @@ export function HappySystemMessage() {
     if (compactSummary && compactSummary.type === 'compact-summary') {
         const delta = formatTokenDelta(compactSummary)
         return (
-            <MessagePrimitive.Root id={getConversationMessageAnchorId(messageId)} className="scroll-mt-4 py-1">
+            <div id={getConversationMessageAnchorId(messageId)} data-message-id={messageId} className="scroll-mt-4 py-1">
                 <CompactSummaryCard delta={delta} text={text} />
-            </MessagePrimitive.Root>
+            </div>
         )
     }
 
     return (
-        <MessagePrimitive.Root
+        <div
             id={getConversationMessageAnchorId(messageId)}
+            data-message-id={messageId}
             data-hapi-source-message-ids={sourceMessageIds?.join(' ') || undefined}
             className="scroll-mt-4 py-1"
         >
             <SystemStatusLine icon={icon} text={text} />
-        </MessagePrimitive.Root>
+        </div>
     )
 }

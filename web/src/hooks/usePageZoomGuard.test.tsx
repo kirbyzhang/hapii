@@ -1,13 +1,14 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
-import { usePageZoomGuard } from './usePageZoomGuard'
+import { usePageZoomGuard, useWheelZoomRef } from './usePageZoomGuard'
 
 function Harness() {
     usePageZoomGuard()
+    const zoomRef = useWheelZoomRef(() => {}, 1)
     return (
         <>
             <p>page</p>
-            <div data-wheel-zoom><p>lightbox</p></div>
+            <div ref={zoomRef}><p>lightbox</p></div>
         </>
     )
 }

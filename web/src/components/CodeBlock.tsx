@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode } from 'react'
+import { type CSSProperties, type ReactNode, useMemo } from 'react'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { useCodeWrapToggle } from '@/hooks/useCodeWrap'
 import { useShikiHighlightedLines, splitCodeLines } from '@/lib/shiki'
@@ -10,10 +10,9 @@ const DEFAULT_COLLAPSE_LINE_THRESHOLD = 18
 const DEFAULT_COLLAPSE_CHAR_THRESHOLD = 1800
 const DEFAULT_COLLAPSED_HEIGHT = 260
 const DEFAULT_SCROLL_HEIGHT = 420
-function shouldCollapseCode(code: string, lineThreshold: number, charThreshold: number): boolean {
-    if (code.length > charThreshold) return true
-    return code.split('\n').length > lineThreshold
-}
+// A lower bound, not an estimate: the preview grid enforces this even at
+// small font scales. Wrapping can only increase the height of a source line.
+const MIN_PREVIEW_ROW_PX = 10
 
 function formatCodeLabel(language?: string, title?: string): string {
     if (title && title.trim().length > 0) return title
@@ -50,13 +49,27 @@ export function CodeBlock(props: {
     const showWrapToggle = props.showWrapToggle ?? true
     const { copied, copy } = useCopyToClipboard()
     const { codeWrap, setCodeWrap } = useCodeWrapToggle()
-    const highlightedLines = useShikiHighlightedLines(props.code, props.language)
-    const isCollapsed = Boolean(props.collapseLongContent) && shouldCollapseCode(
-        props.code,
-        props.collapseLineThreshold ?? DEFAULT_COLLAPSE_LINE_THRESHOLD,
-        props.collapseCharThreshold ?? DEFAULT_COLLAPSE_CHAR_THRESHOLD
-    )
     const collapsedHeight = props.collapsedHeight ?? DEFAULT_COLLAPSED_HEIGHT
+    const preview = useMemo(() => {
+        if (!props.collapseLongContent) return null
+        const threshold = props.collapseLineThreshold ?? DEFAULT_COLLAPSE_LINE_THRESHOLD
+        const limit = Math.max(1, Math.ceil(collapsedHeight / MIN_PREVIEW_ROW_PX))
+        let collapsed = props.code.length > (props.collapseCharThreshold ?? DEFAULT_COLLAPSE_CHAR_THRESHOLD)
+        let end = props.code.length
+        let cursor = 0
+        for (let line = 1; ; line++) {
+            if (line > threshold) collapsed = true
+            const newline = props.code.indexOf('\n', cursor)
+            if (newline === -1) break
+            cursor = newline + 1
+            if (line === limit) end = cursor
+            if (line >= limit && collapsed) break
+        }
+        return collapsed ? props.code.slice(0, end) : null
+    }, [props.collapseLongContent, props.code, props.collapseLineThreshold, props.collapseCharThreshold, collapsedHeight])
+    const isCollapsed = preview !== null
+    const displayedCode = preview ?? props.code
+    const highlightedLines = useShikiHighlightedLines(displayedCode, props.language)
     const scrollHeight = props.maxHeight ?? DEFAULT_SCROLL_HEIGHT
     const codeTextClass = props.size === 'comfortable'
         ? 'text-sm leading-5'
@@ -72,8 +85,7 @@ export function CodeBlock(props: {
     // `highlightedLines` (one ReactNode per line) is null while shiki is
     // pending or for unsupported languages; fall back to the raw code split
     // on newlines using the same normalization, so line numbers match.
-    const fallbackLines = splitCodeLines(props.code)
-    const codeLines: ReactNode[] = highlightedLines ?? fallbackLines
+    const codeLines: ReactNode[] = highlightedLines ?? splitCodeLines(displayedCode)
     const firstLine = props.startLineNumber ?? 1
     const lineNumberWidth = Math.max(String(firstLine + codeLines.length - 1).length, 3)
     const label = formatCodeLabel(props.language, props.title)
@@ -82,7 +94,8 @@ export function CodeBlock(props: {
     // (minmax(0,1fr)) so long lines wrap instead of overflowing; unwrapped it
     // grows to its content (max-content) inside the horizontal-scroll body.
     const codeGridStyle = {
-        gridTemplateColumns: `${getCodeGutterTrack(lineNumberWidth)} ${codeWrap ? 'minmax(0, 1fr)' : 'max-content'}`
+        gridTemplateColumns: `${getCodeGutterTrack(lineNumberWidth)} ${codeWrap ? 'minmax(0, 1fr)' : 'max-content'}`,
+        gridAutoRows: isCollapsed ? `minmax(${MIN_PREVIEW_ROW_PX}px, auto)` : undefined
     } satisfies CSSProperties
     const codeCellStyle = codeWrap
         ? { whiteSpace: 'pre-wrap' as const, wordBreak: 'break-word' as const }

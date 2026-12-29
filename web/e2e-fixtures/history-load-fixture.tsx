@@ -17,6 +17,8 @@ import { HappyThread } from '../src/components/AssistantChat/HappyThread'
 import type { ChatBlock } from '../src/chat/types'
 import { getMessageWindowState, ingestIncomingMessages } from '../src/lib/message-window-store'
 import { buildConversationOutline } from '../src/chat/outline'
+import { buildToolHistory } from './tool-history'
+import { getToolCardDisplayPresentation, useToolCardDisplayMode } from '../src/hooks/useToolCardDisplayMode'
 
 // Drives the real message-window store + chat pipeline + HappyThread against a
 // fake paginated message API, so e2e tests can exercise older-history loading
@@ -26,7 +28,8 @@ import { buildConversationOutline } from '../src/chat/outline'
 const SESSION_ID = 'history-load-fixture'
 const SWITCH_OVERFLOW_SESSION_ID = 'session-overflow-margin'
 const SWITCH_SHORT_TAIL_SESSION_ID = 'session-short-tail'
-const TOTAL_MESSAGES = 1200
+const toolHistory = new URLSearchParams(location.search).has('toolHistory') ? buildToolHistory() : null
+const TOTAL_MESSAGES = toolHistory?.length ?? 1200
 const SWITCH_TOTAL_MESSAGES = 220
 const BASE_AT = 1_700_000_000_000
 
@@ -270,6 +273,7 @@ function codeWrapLines(count: number): string[] {
 
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (toolHistory) return createFixtureMessage(seq, toolHistory[index])
     if (codeWrap === 'reasoning-tail-paused' && seq === TOTAL_MESSAGES - 3) {
         return createFixtureMessage(seq, {
             role: 'agent',
@@ -460,6 +464,20 @@ const fakeApi = {
             }
         }
 
+        if (toolHistory && direction === 'after') {
+            // A normal bottom bounce is incremental, not a server-side rewind.
+            const newer = sourceMessages.filter(message => positionOf(message).seq > (query.afterSeq ?? 0))
+            const messages = newer.slice(0, limit)
+            const head = positionOf(sourceMessages[sourceMessages.length - 1])
+            return {
+                messages,
+                page: pageFrom(messages, {
+                    direction: 'after', limit, hasMore: newer.length > messages.length,
+                    snapshotHeadSeq: head.seq, snapshotHeadAt: head.at
+                })
+            }
+        }
+
         const pageMessages = sourceMessages.slice(-limit)
         // After an epoch bump the "rewritten" tail renders taller rows, so
         // the reset changes content height — this is what re-fires the
@@ -539,9 +557,11 @@ function FixtureThreadSession(props: { activeSessionId: string }) {
         [reduced.blocks]
     )
     blocksByIdRef.current = reconciled.byId
+    const { toolCardDisplayMode } = useToolCardDisplayMode()
+    const groupingMode = toolHistory ? getToolCardDisplayPresentation(toolCardDisplayMode).groupingMode : undefined
     const visibleBlocks = useMemo(
-        () => buildVisibleChatBlocks(reconciled.blocks, { hasMoreMessages: hasMore }),
-        [reconciled.blocks, hasMore]
+        () => buildVisibleChatBlocks(reconciled.blocks, { hasMoreMessages: hasMore, groupingMode }),
+        [reconciled.blocks, hasMore, groupingMode]
     )
 
     const runtime = useHappyRuntime({

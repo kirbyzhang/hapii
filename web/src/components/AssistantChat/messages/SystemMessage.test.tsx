@@ -1,4 +1,3 @@
-import type { HTMLAttributes } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -12,8 +11,7 @@ const { message } = vi.hoisted(() => ({
     }
 }))
 vi.mock('@assistant-ui/react', () => ({
-    useAuiState: (selector: (state: { message: typeof message }) => unknown) => selector({ message }),
-    MessagePrimitive: { Root: (props: HTMLAttributes<HTMLDivElement>) => <div {...props} /> }
+    useAuiState: (selector: (state: { message: typeof message }) => unknown) => selector({ message })
 }))
 vi.mock('./MessageTimestamp', () => ({ MessageTimestamp: () => <span>12:00</span> }))
 

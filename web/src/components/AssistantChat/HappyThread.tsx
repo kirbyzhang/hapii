@@ -183,6 +183,7 @@ const SEARCH_TARGET_SCROLL_DELAYS_MS = [
 // A wider proximity threshold makes a downward-reading user enter tail mode
 // early; the next content/layout update then snaps the viewport to the end.
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
+const MANUAL_TAIL_SETTLE_MS = 180
 const MANUAL_SCROLL_EPSILON_PX = 1
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
@@ -311,15 +312,22 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
             return { id: preferred.id, topOffset: rect.top - viewportRect.top }
         }
     }
-    const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
-    for (const message of messages) {
-        const rect = message.getBoundingClientRect()
-        if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
-            return {
-                id: message.id,
-                topOffset: rect.top - viewportRect.top
-            }
-        }
+    // Flex-column row bottoms are ordered. Find the first one below the top
+    // edge, including when that edge falls in the gap between two messages.
+    const rows = viewport.querySelector('.happy-thread-messages')?.children
+    if (!rows) return null
+    let low = 0
+    let high = rows.length
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if (rows[mid]!.getBoundingClientRect().bottom <= viewportRect.top) low = mid + 1
+        else high = mid
+    }
+    for (let i = low; i < rows.length; i++) {
+        const row = rows[i]!
+        const top = row.getBoundingClientRect().top
+        if (top >= viewportRect.bottom) break
+        if (row.id) return { id: row.id, topOffset: top - viewportRect.top }
     }
     return null
 }
@@ -571,6 +579,9 @@ function MessageSkeleton() {
     )
 }
 
+// Keep the row roots as plain divs: CSS handles hover/focus actions. The
+// library's MessagePrimitive.Root publishes hover changes to the runtime
+// for every row scrolling past a stationary pointer.
 const THREAD_MESSAGE_COMPONENTS = {
     UserMessage: HappyUserMessage,
     AssistantMessage: HappyAssistantMessage,
@@ -589,18 +600,13 @@ type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.Unstable_Me
  */
 export function ThreadMessagesById({ components }: { components: ThreadMessageComponents }) {
     const messageIds = unstable_useThreadMessageIds()
-
-    return (
-        <>
-            {messageIds.map((messageId) => (
-                <ThreadPrimitive.Unstable_MessageById
-                    key={messageId}
-                    messageId={messageId}
-                    components={components}
-                />
-            ))}
-        </>
-    )
+    return useMemo(() => messageIds.map((messageId) => (
+        <ThreadPrimitive.Unstable_MessageById
+            key={messageId}
+            messageId={messageId}
+            components={components}
+        />
+    )), [messageIds, components])
 }
 
 export function ConversationOutlinePanel(props: {
@@ -910,6 +916,13 @@ export function HappyThread(props: {
     const [searchTargetRetryVersion, setSearchTargetRetryVersion] = useState(0)
     const [isLocatingSearchTarget, setIsLocatingSearchTarget] = useState(false)
     const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+    const tailSettleTimer = useRef<number | null>(null)
+    const cancelTailSettle = useCallback(() => {
+        if (tailSettleTimer.current === null) return
+        window.clearTimeout(tailSettleTimer.current)
+        tailSettleTimer.current = null
+    }, [])
+    useLayoutEffect(() => cancelTailSettle, [props.sessionId, cancelTailSettle])
     const pullToLoadStateRef = useRef<PullToLoadState>('idle')
     const shareTurnIdRef = useRef(0)
     const topSentinelRef = useRef<HTMLDivElement | null>(null)
@@ -1367,7 +1380,19 @@ export function HappyThread(props: {
                 return
             }
             atBottomRef.current = atBottom
-            onViewModeChangeRef.current(atBottom ? 'tail' : 'history')
+            cancelTailSettle()
+            if (!atBottom) {
+                onViewModeChangeRef.current('history')
+                return
+            }
+            // Follow new content immediately, but don't discard the reader's
+            // loaded pages and fetch the tail on a momentary bottom bounce.
+            tailSettleTimer.current = window.setTimeout(() => {
+                tailSettleTimer.current = null
+                if (atBottomRef.current && !searchTargetHistoryLockRef.current) {
+                    onViewModeChangeRef.current('tail')
+                }
+            }, MANUAL_TAIL_SETTLE_MS)
         }
 
         let pointerResumeActive = false
@@ -1436,7 +1461,7 @@ export function HappyThread(props: {
             // the eventual prepend will preserve that row instead.
             const pending = pendingScrollRef.current
             if (pending && historyLoaderRef.current.runId === pending.runId) {
-                const anchor = captureScrollAnchor(viewport)
+                const anchor = captureScrollAnchor(viewport, pending.anchor?.id)
                 pending.anchor = anchor
                 pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
                 pending.scrollTop = viewport.scrollTop
@@ -1447,7 +1472,7 @@ export function HappyThread(props: {
             // captured when the request started would drag the user back to
             // where they were before they scrolled away.
             if (pendingForwardAnchorRef.current) {
-                pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
+                pendingForwardAnchorRef.current = captureScrollAnchor(viewport, pendingForwardAnchorRef.current.id)
             }
 
             // A wrap anchor can reach the end of the viewport without the
@@ -1797,7 +1822,7 @@ export function HappyThread(props: {
             window.removeEventListener('blur', clearPointerIntent)
             window.removeEventListener('blur', clearKeyboardIntent)
         }
-    }, []) // Stable: no dependencies, reads from refs
+    }, [cancelTailSettle])
 
     const scrollToBottomInstant = useCallback(() => {
         if (searchTargetHistoryLockRef.current) return
@@ -1848,6 +1873,7 @@ export function HappyThread(props: {
 
     // Scroll to bottom handler for the indicator button
     const scrollToBottom = useCallback(() => {
+        cancelTailSettle()
         userCancelledInitialTailRef.current = false
         if (activeSearchTargetId) {
             dismissSearchTarget()
@@ -1877,7 +1903,7 @@ export function HappyThread(props: {
         } else {
             onViewModeChangeRef.current('tail')
         }
-    }, [activeSearchTargetId, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
+    }, [activeSearchTargetId, cancelTailSettle, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
 
     // Reset state when session changes
     useLayoutEffect(() => {

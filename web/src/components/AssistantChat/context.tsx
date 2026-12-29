@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { createContext, useCallback, useContext, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import { ChatCodeWrapScrollContext, type ChatCodeWrapScroll } from './code-wrap-scroll-context'
 import type { ApiClient } from '@/api/client'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
@@ -42,12 +42,23 @@ export type HappyChatContextValue = {
     loadOlderMessagesPreservingScroll: () => Promise<OlderHistoryLoadResult>
 }
 
-const HappyChatContext = createContext<HappyChatContextValue | null>(null)
+// Only tool groups hydrate from older pages. A sync starting or finishing
+// must not invalidate every message, Markdown tree, and action in the thread.
+type HistoryStatus = Pick<HappyChatContextValue, 'hasMoreMessages' | 'isSyncingTail' | 'isLoadingMoreMessages'>
+type RowContext = Omit<HappyChatContextValue, keyof HistoryStatus>
+const HappyChatContext = createContext<RowContext | null>(null)
+const HistoryStatusContext = createContext<HistoryStatus | null>(null)
+
+export function useChatHistoryStatus() {
+    const status = useContext(HistoryStatusContext)
+    if (!status) throw new Error('HappyChatProvider is missing')
+    return status
+}
 
 const NO_CONTINUED_PLAN_IDS: ReadonlySet<string> = new Set()
 
-function equalContextValues(a: HappyChatContextValue, b: HappyChatContextValue): boolean {
-    const keys = Object.keys(a) as (keyof HappyChatContextValue)[]
+function equalContextValues(a: RowContext, b: RowContext): boolean {
+    const keys = Object.keys(a) as (keyof RowContext)[]
     if (keys.length !== Object.keys(b).length) return false
     for (const key of keys) {
         if (!haveSameEntries(a[key], b[key])) return false
@@ -76,32 +87,34 @@ export function HappyChatProvider(props: {
         latest.onContinuePlan(planId)
     }, [ids])
 
-    const candidate: HappyChatContextValue = {
-        ...latestValueRef.current,
-        continuedPlanIds: ids,
-        onContinuePlan: latestValueRef.current.onContinuePlan ? onContinuePlan : undefined,
-    }
+    const { hasMoreMessages, isSyncingTail, isLoadingMoreMessages, ...candidate } = props.value
+    const status = useMemo(() => ({ hasMoreMessages, isSyncingTail, isLoadingMoreMessages }),
+        [hasMoreMessages, isSyncingTail, isLoadingMoreMessages])
+    candidate.continuedPlanIds = ids
+    candidate.onContinuePlan = props.value.onContinuePlan ? onContinuePlan : undefined
     // Rows subscribe to this context. A fresh object on every chat re-render
     // would re-render all of them even when only one block changed.
-    const stableValueRef = useRef<HappyChatContextValue | null>(null)
+    const stableValueRef = useRef<RowContext | null>(null)
     if (!stableValueRef.current || !equalContextValues(stableValueRef.current, candidate)) {
         stableValueRef.current = candidate
     }
     const value = stableValueRef.current
     return (
         <HappyChatContext.Provider value={value}>
-            <ChatCodeWrapScrollContext.Provider value={props.codeWrapScroll}>
-                {props.children}
-            </ChatCodeWrapScrollContext.Provider>
+            <HistoryStatusContext.Provider value={status}>
+                <ChatCodeWrapScrollContext.Provider value={props.codeWrapScroll}>
+                    {props.children}
+                </ChatCodeWrapScrollContext.Provider>
+            </HistoryStatusContext.Provider>
         </HappyChatContext.Provider>
     )
 }
 
-export function useOptionalHappyChatContext(): HappyChatContextValue | null {
+export function useOptionalHappyChatContext(): RowContext | null {
     return useContext(HappyChatContext)
 }
 
-export function useHappyChatContext(): HappyChatContextValue {
+export function useHappyChatContext(): RowContext {
     const ctx = useOptionalHappyChatContext()
     if (!ctx) {
         throw new Error('HappyChatContext is missing')

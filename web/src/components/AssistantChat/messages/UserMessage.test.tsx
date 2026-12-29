@@ -1,5 +1,4 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { PropsWithChildren } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -37,8 +36,7 @@ const ctx: UserMessageTestContext = {
 }
 
 vi.mock('@assistant-ui/react', () => ({
-    useAuiState: (selector: (value: typeof state) => unknown) => selector(state),
-    MessagePrimitive: { Root: ({ children, ...props }: PropsWithChildren) => <div {...props}>{children}</div> }
+    useAuiState: (selector: (value: typeof state) => unknown) => selector(state)
 }))
 vi.mock('@/components/AssistantChat/context', () => ({
     useHappyChatContext: () => ctx, useOptionalHappyChatContext: () => null

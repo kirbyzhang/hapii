@@ -53,7 +53,10 @@ export function useTransientScrollbar(
             hideTimerRef.current = window.setTimeout(hideWhenIdle, TRANSIENT_SCROLLBAR_HIDE_DELAY_MS)
         }
 
+        let scrollbarVisible = false
         const setScrollbarVisible = (visible: boolean) => {
+            if (scrollbarVisible === visible) return
+            scrollbarVisible = visible
             if (visible) {
                 element.setAttribute(TRANSIENT_SCROLLBAR_VISIBLE_ATTRIBUTE, 'true')
                 fallback.setAttribute('data-visible', 'true')

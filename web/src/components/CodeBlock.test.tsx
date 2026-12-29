@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { safeCopyToClipboard } from '@/lib/clipboard'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { CodeBlock } from '@/components/CodeBlock'
+
+vi.mock('@/lib/clipboard', () => ({ safeCopyToClipboard: vi.fn().mockResolvedValue(undefined) }))
 
 afterEach(() => cleanup())
 
@@ -32,6 +35,24 @@ describe('CodeBlock', () => {
         expect(container.querySelector('.aui-code-surface-header')).toHaveClass('pl-[22px]', 'pr-[10px]')
         expect(screen.getByTitle('Copy')).toBeInTheDocument()
         expect(screen.getByText(/Preview truncated/)).toBeInTheDocument()
+    })
+
+    it('keeps hidden output available for copying and opening the full tool result', async () => {
+        const code = Array.from({ length: 150 }, (_, i) => `result ${i}`).join('\n')
+        const { rerender } = render(<I18nProvider><CodeBlock code={code} collapseLongContent /></I18nProvider>)
+        expect(screen.getByText('result 15')).toBeInTheDocument()
+        expect(screen.queryByText('result 149')).toBeNull()
+        await act(async () => { fireEvent.click(screen.getByTitle('Copy')) })
+        expect(safeCopyToClipboard).toHaveBeenCalledWith(code)
+        rerender(<I18nProvider><CodeBlock code={code} /></I18nProvider>)
+        expect(screen.getByText('result 149')).toBeInTheDocument()
+    })
+
+    it('does not shorten uncollapsed code even if its preview would be short', () => {
+        const code = Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n')
+        render(<I18nProvider><CodeBlock code={code} collapseLongContent collapsedHeight={30} /></I18nProvider>)
+        expect(screen.getByText('line 11')).toBeInTheDocument()
+        expect(screen.queryByText(/Preview truncated/)).toBeNull()
     })
 
     it('renders one line-number cell per source line, aligned with the code', () => {
